@@ -609,7 +609,7 @@ fn python_buffer_to_bytes(item: &PyObject, py: Python<'_>) -> PyResult<Bytes> {
             .import("builtins")?
             .getattr("bytes")?
             .call1((item.bind(py),))?;
-        let data = bytes.bind(py).extract::<&[u8]>()?;
+        let data = bytes.extract::<&[u8]>()?;
         Ok(Bytes::copy_from_slice(data))
     }
 }
