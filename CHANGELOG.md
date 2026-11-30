@@ -2,6 +2,13 @@
 
 本文档记录 Pulsing 的版本范围和重要兼容性变化。本文档与仓库固定提交、发布说明和实际 wheel 验证结果配合使用。
 
+## [0.1.6] - 2026-11-30
+
+### Fixed
+
+- Windows 的 `abi3-py310` 构建不再链接 Python 3.11 才进入 stable ABI 的 buffer 符号；Windows tensor buffer 通过 Python `bytes()` 显式拷贝，Unix 保留现有零拷贝路径。
+- CI 增加 Windows wheel 和 binary 构建，在合并前覆盖发布所用的编译与链接路径。
+
 ## [0.1.5] - 2026-11-30
 
 ### Changed
