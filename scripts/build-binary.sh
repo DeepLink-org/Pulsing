@@ -51,7 +51,16 @@ else
   SRC="target/debug/pulsing"
 fi
 
+# Cargo appends .exe on Windows; name the artifact explicitly so that native
+# tools (python, strip) never depend on MSYS' implicit ".exe" path lookup.
+if [[ -f "${SRC}.exe" ]]; then
+  SRC="${SRC}.exe"
+fi
+
 DEST="$OUT/pulsing-${TAG}"
+if [[ "$SRC" == *.exe ]]; then
+  DEST="${DEST}.exe"
+fi
 cp "$SRC" "$DEST"
 chmod +x "$DEST"
 
@@ -76,15 +85,14 @@ if [[ "$PACKAGE" -eq 1 ]]; then
         echo "error: python is required to create ${ARCHIVE}" >&2
         exit 1
       fi
-      "$PYTHON_BIN" - "$OUT" "$PKG_DIR" "$TAG" <<'PY'
+      "$PYTHON_BIN" - "$OUT" "$PKG_DIR" "$TAG" "$(basename "$DEST")" <<'PY'
 import os
 import sys
 import zipfile
 
-out, pkg_dir, tag = sys.argv[1:4]
-name = "pulsing-%s" % tag
-with zipfile.ZipFile(os.path.join(pkg_dir, name + ".zip"), "w", zipfile.ZIP_DEFLATED) as zf:
-    zf.write(os.path.join(out, name), name)
+out, pkg_dir, tag, entry = sys.argv[1:5]
+with zipfile.ZipFile(os.path.join(pkg_dir, "pulsing-%s.zip" % tag), "w", zipfile.ZIP_DEFLATED) as zf:
+    zf.write(os.path.join(out, entry), entry)
 PY
       ;;
     *)
