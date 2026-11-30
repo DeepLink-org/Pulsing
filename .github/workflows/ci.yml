@@ -177,7 +177,7 @@ jobs:
             -v ${{ github.workspace }}:/workspace -w /workspace \
             quay.io/pypa/manylinux2014_x86_64 \
             bash -c "
-              curl -sSf https://just.systems/install.sh | bash -s -- --to /usr/local/bin && \
+              curl --proto '=https' --tlsv1.2 --retry 5 --retry-delay 2 --connect-timeout 10 --max-time 120 -fsSL https://just.systems/install.sh | bash -s -- --to /usr/local/bin && \
               just ci-setup-manylinux && \
               just ci-build true package
             "
@@ -211,7 +211,7 @@ jobs:
             -v ${{ github.workspace }}:/workspace -w /workspace \
             quay.io/pypa/manylinux2014_aarch64 \
             bash -c "
-              curl -sSf https://just.systems/install.sh | bash -s -- --to /usr/local/bin && \
+              curl --proto '=https' --tlsv1.2 --retry 5 --retry-delay 2 --connect-timeout 10 --max-time 120 -fsSL https://just.systems/install.sh | bash -s -- --to /usr/local/bin && \
               just ci-setup-manylinux && \
               just ci-build true package
             "
@@ -332,7 +332,7 @@ jobs:
             python:${{ matrix.python-version }}-slim \
             bash -c "
               apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates && \
-              curl -sSf https://just.systems/install.sh | bash -s -- --to /usr/local/bin && \
+              curl --proto '=https' --tlsv1.2 --retry 5 --retry-delay 2 --connect-timeout 10 --max-time 120 -fsSL https://just.systems/install.sh | bash -s -- --to /usr/local/bin && \
               just ci-setup-debian && \
               just ci-test ${{ matrix.python-version }}
             "
@@ -363,7 +363,7 @@ jobs:
           docker run --rm -v ${{ github.workspace }}:/workspace -w /workspace \
             fedora:latest \
             bash -c "
-              curl -sSf https://just.systems/install.sh | bash -s -- --to /usr/local/bin && \
+              curl --proto '=https' --tlsv1.2 --retry 5 --retry-delay 2 --connect-timeout 10 --max-time 120 -fsSL https://just.systems/install.sh | bash -s -- --to /usr/local/bin && \
               just ci-setup-fedora ${{ matrix.python-version }} && \
               just ci-test ${{ matrix.python-version }}
             "
