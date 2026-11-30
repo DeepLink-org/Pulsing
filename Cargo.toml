@@ -22,7 +22,7 @@ resolver = "3"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)'] }
 
 [workspace.package]
-version = "0.1.4"
+version = "0.1.5"
 edition = "2021"
 description = "Pulsing - Distributed Actor Framework"
 authors = ["Reiase <reiase@gmail.com>"]

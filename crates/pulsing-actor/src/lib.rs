@@ -133,19 +133,44 @@
 //! }
 //! ```
 
+#[cfg(not(unix))]
+mod fallback;
+
 pub mod actor;
+#[cfg(unix)]
 pub(crate) mod actor_store;
+#[cfg(not(unix))]
+pub(crate) mod actor_store {
+    pub(crate) use crate::fallback::{
+        init_actor_memtable, write_actor_spawned, write_actor_stopped,
+    };
+}
 pub mod behavior;
 pub mod circuit_breaker;
 pub mod cluster;
 pub mod connect;
 pub mod error;
+#[cfg(unix)]
 pub(crate) mod members_store;
+#[cfg(not(unix))]
+pub(crate) mod members_store {
+    pub(crate) use crate::fallback::{init_members_memtable, remove_member, upsert_member};
+}
 pub mod metrics;
+#[cfg(unix)]
 pub(crate) mod metrics_store;
+#[cfg(not(unix))]
+pub(crate) mod metrics_store {
+    pub(crate) use crate::fallback::{init_metrics_memtable, write_metrics_snapshot};
+}
 pub mod performance_store;
 pub mod policies;
+#[cfg(unix)]
 pub mod span_store;
+#[cfg(not(unix))]
+pub mod span_store {
+    pub(crate) use crate::fallback::{init_span_memtable, InMemorySpanExporter};
+}
 pub mod supervision;
 pub mod system;
 pub mod system_actor;
