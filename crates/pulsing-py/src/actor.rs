@@ -10,9 +10,12 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 use serde::{Deserialize, Serialize};
 use std::cmp::min;
+#[cfg(not(windows))]
 use std::ffi::{c_char, c_int, c_void};
 use std::net::SocketAddr;
+#[cfg(not(windows))]
 use std::ptr;
+#[cfg(not(windows))]
 use std::slice;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
@@ -416,108 +419,117 @@ impl PyMessage {
     }
 }
 
-/// Holds a Python buffer export for as long as `Bytes` references it.
-///
-/// Safety contract: callers must not mutate or resize the source buffer until
-/// the send completes. PulsingQueue prepares immutable contiguous CPU buffers
-/// before constructing TensorMessage.
-struct PythonBufferOwner {
-    view: Box<RawPyBuffer>,
-}
+#[cfg(not(windows))]
+mod raw_buffer_owner {
+    use super::*;
 
-// Py_buffer entered Python's Stable ABI in Python 3.11, while Pulsing still
-// builds an abi3-py310 extension. CPython 3.10 nevertheless exposes the same
-// public C buffer ABI, so declare the two functions locally instead of
-// disabling abi3 or silently copying through PyBytes.
-#[repr(C)]
-struct RawPyBuffer {
-    buf: *mut c_void,
-    obj: *mut c_void,
-    len: isize,
-    itemsize: isize,
-    readonly: c_int,
-    ndim: c_int,
-    format: *mut c_char,
-    shape: *mut isize,
-    strides: *mut isize,
-    suboffsets: *mut isize,
-    internal: *mut c_void,
-}
+    /// Holds a Python buffer export for as long as `Bytes` references it.
+    ///
+    /// Safety contract: callers must not mutate or resize the source buffer until
+    /// the send completes. PulsingQueue prepares immutable contiguous CPU buffers
+    /// before constructing TensorMessage.
+    pub(crate) struct PythonBufferOwner {
+        view: Box<RawPyBuffer>,
+    }
 
-impl RawPyBuffer {
-    fn new() -> Self {
-        Self {
-            buf: ptr::null_mut(),
-            obj: ptr::null_mut(),
-            len: 0,
-            itemsize: 0,
-            readonly: 0,
-            ndim: 0,
-            format: ptr::null_mut(),
-            shape: ptr::null_mut(),
-            strides: ptr::null_mut(),
-            suboffsets: ptr::null_mut(),
-            internal: ptr::null_mut(),
+    // Py_buffer entered Python's Stable ABI in Python 3.11, while Pulsing still
+    // builds an abi3-py310 extension. CPython 3.10 nevertheless exposes the same
+    // public C buffer ABI, so declare the two functions locally instead of
+    // disabling abi3 or silently copying through PyBytes.
+    #[repr(C)]
+    struct RawPyBuffer {
+        buf: *mut c_void,
+        obj: *mut c_void,
+        len: isize,
+        itemsize: isize,
+        readonly: c_int,
+        ndim: c_int,
+        format: *mut c_char,
+        shape: *mut isize,
+        strides: *mut isize,
+        suboffsets: *mut isize,
+        internal: *mut c_void,
+    }
+
+    impl RawPyBuffer {
+        fn new() -> Self {
+            Self {
+                buf: ptr::null_mut(),
+                obj: ptr::null_mut(),
+                len: 0,
+                itemsize: 0,
+                readonly: 0,
+                ndim: 0,
+                format: ptr::null_mut(),
+                shape: ptr::null_mut(),
+                strides: ptr::null_mut(),
+                suboffsets: ptr::null_mut(),
+                internal: ptr::null_mut(),
+            }
+        }
+    }
+
+    unsafe extern "C" {
+        fn PyObject_GetBuffer(obj: *mut c_void, view: *mut RawPyBuffer, flags: c_int) -> c_int;
+        fn PyBuffer_Release(view: *mut RawPyBuffer);
+    }
+
+    const PYBUF_SIMPLE: c_int = 0;
+
+    // CPython buffer exports may be moved between the Python executor and Tokio
+    // send task. The exporter remains pinned by `view.obj`; callers must obey the
+    // documented no-mutation-while-sending contract.
+    unsafe impl Send for PythonBufferOwner {}
+
+    impl PythonBufferOwner {
+        pub(crate) fn acquire(item: &Bound<'_, pyo3::PyAny>) -> PyResult<Self> {
+            let mut view = Box::new(RawPyBuffer::new());
+            // SAFETY: `view` points to writable Py_buffer storage and `item` is a
+            // live Python object. On success CPython gives view.obj an owned ref.
+            let result =
+                unsafe { PyObject_GetBuffer(item.as_ptr().cast(), &mut *view, PYBUF_SIMPLE) };
+            if result != 0 {
+                return Err(PyErr::fetch(item.py()));
+            }
+            if view.len < 0 || (view.len > 0 && view.buf.is_null()) {
+                // SAFETY: acquisition succeeded, so it must be released exactly once.
+                unsafe { PyBuffer_Release(&mut *view) };
+                return Err(PyValueError::new_err("Invalid Python buffer export"));
+            }
+            Ok(Self { view })
+        }
+
+        pub(crate) fn len(&self) -> usize {
+            self.view.len as usize
+        }
+    }
+
+    impl AsRef<[u8]> for PythonBufferOwner {
+        fn as_ref(&self) -> &[u8] {
+            let len = self.len();
+            if len == 0 {
+                return &[];
+            }
+            // SAFETY: PyBuffer owns an active CPython buffer export, so its pointer
+            // remains valid until this owner is dropped by Bytes. The constructor
+            // only accepts C-contiguous byte views.
+            unsafe { slice::from_raw_parts(self.view.buf.cast::<u8>(), len) }
+        }
+    }
+
+    impl Drop for PythonBufferOwner {
+        fn drop(&mut self) {
+            Python::with_gil(|_| {
+                // SAFETY: this owner is constructed only after a successful
+                // PyObject_GetBuffer and owns the one matching release.
+                unsafe { PyBuffer_Release(&mut *self.view) };
+            });
         }
     }
 }
 
-unsafe extern "C" {
-    fn PyObject_GetBuffer(obj: *mut c_void, view: *mut RawPyBuffer, flags: c_int) -> c_int;
-    fn PyBuffer_Release(view: *mut RawPyBuffer);
-}
-
-const PYBUF_SIMPLE: c_int = 0;
-
-// CPython buffer exports may be moved between the Python executor and Tokio
-// send task. The exporter remains pinned by `view.obj`; callers must obey the
-// documented no-mutation-while-sending contract.
-unsafe impl Send for PythonBufferOwner {}
-
-impl PythonBufferOwner {
-    fn acquire(item: &Bound<'_, pyo3::PyAny>) -> PyResult<Self> {
-        let mut view = Box::new(RawPyBuffer::new());
-        // SAFETY: `view` points to writable Py_buffer storage and `item` is a
-        // live Python object. On success CPython gives view.obj an owned ref.
-        let result = unsafe { PyObject_GetBuffer(item.as_ptr().cast(), &mut *view, PYBUF_SIMPLE) };
-        if result != 0 {
-            return Err(PyErr::fetch(item.py()));
-        }
-        if view.len < 0 || (view.len > 0 && view.buf.is_null()) {
-            // SAFETY: acquisition succeeded, so it must be released exactly once.
-            unsafe { PyBuffer_Release(&mut *view) };
-            return Err(PyValueError::new_err("Invalid Python buffer export"));
-        }
-        Ok(Self { view })
-    }
-
-    fn len(&self) -> usize {
-        self.view.len as usize
-    }
-}
-
-impl AsRef<[u8]> for PythonBufferOwner {
-    fn as_ref(&self) -> &[u8] {
-        let len = self.len();
-        if len == 0 {
-            return &[];
-        }
-        // SAFETY: PyBuffer owns an active CPython buffer export, so its pointer
-        // remains valid until this owner is dropped by Bytes. The constructor
-        // only accepts C-contiguous byte views.
-        unsafe { slice::from_raw_parts(self.view.buf.cast::<u8>(), len) }
-    }
-}
-
-impl Drop for PythonBufferOwner {
-    fn drop(&mut self) {
-        Python::with_gil(|_| {
-            // SAFETY: this owner is constructed only after a successful
-            // PyObject_GetBuffer and owns the one matching release.
-            unsafe { PyBuffer_Release(&mut *self.view) };
-        });
-    }
-}
+#[cfg(not(windows))]
+use raw_buffer_owner::PythonBufferOwner;
 
 /// Python owner used behind a ctypes array for received Rust `Bytes`.
 ///
@@ -569,17 +581,37 @@ fn normalize_tensor_buffer(
             PyValueError::new_err("TensorMessage.buffers items must support a contiguous byte view")
         })?
     };
-    let buffer = PythonBufferOwner::acquire(&byte_view).map_err(|_| {
-        PyValueError::new_err("TensorMessage.buffers items must expose a contiguous byte buffer")
-    })?;
-    let len = buffer.len();
-    drop(buffer);
+    #[cfg(not(windows))]
+    let len = {
+        let buffer = PythonBufferOwner::acquire(&byte_view).map_err(|_| {
+            PyValueError::new_err(
+                "TensorMessage.buffers items must expose a contiguous byte buffer",
+            )
+        })?;
+        buffer.len()
+    };
+    #[cfg(windows)]
+    let len = byte_view.len()?;
     Ok((byte_view.unbind(), len))
 }
 
 fn python_buffer_to_bytes(item: &PyObject, py: Python<'_>) -> PyResult<Bytes> {
-    let owner = PythonBufferOwner::acquire(item.bind(py))?;
-    Ok(Bytes::from_owner(owner))
+    #[cfg(not(windows))]
+    {
+        let owner = PythonBufferOwner::acquire(item.bind(py))?;
+        Ok(Bytes::from_owner(owner))
+    }
+    #[cfg(windows)]
+    {
+        // Py_buffer entered the stable ABI after Python 3.10. Use one explicit
+        // copy on Windows rather than linking version-specific Python symbols.
+        let bytes = py
+            .import("builtins")?
+            .getattr("bytes")?
+            .call1((item.bind(py),))?;
+        let data = bytes.extract::<&[u8]>()?;
+        Ok(Bytes::copy_from_slice(data))
+    }
 }
 
 /// Create a Python buffer exporter with explicit ownership semantics.
