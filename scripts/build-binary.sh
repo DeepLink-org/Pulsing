@@ -68,7 +68,24 @@ if [[ "$PACKAGE" -eq 1 ]]; then
   case "$(uname -s)" in
     MINGW* | MSYS* | CYGWIN* | Windows*)
       ARCHIVE="$PKG_DIR/pulsing-${TAG}.zip"
-      (cd "$OUT" && zip -q "$ARCHIVE" "pulsing-${TAG}")
+      # Git Bash on the Windows runners has no `zip` executable; package the
+      # archive with the Python standard library instead. All paths are
+      # relative to $ROOT so MSYS argument translation cannot rewrite them.
+      PYTHON_BIN="$(command -v python || command -v python3 || true)"
+      if [[ -z "$PYTHON_BIN" ]]; then
+        echo "error: python is required to create ${ARCHIVE}" >&2
+        exit 1
+      fi
+      "$PYTHON_BIN" - "$OUT" "$PKG_DIR" "$TAG" <<'PY'
+import os
+import sys
+import zipfile
+
+out, pkg_dir, tag = sys.argv[1:4]
+name = "pulsing-%s" % tag
+with zipfile.ZipFile(os.path.join(pkg_dir, name + ".zip"), "w", zipfile.ZIP_DEFLATED) as zf:
+    zf.write(os.path.join(out, name), name)
+PY
       ;;
     *)
       ARCHIVE="$PKG_DIR/pulsing-${TAG}.tar.gz"
