@@ -27,7 +27,7 @@ jobs:
             -v ${{ github.workspace }}:/workspace -w /workspace \
             quay.io/pypa/manylinux2014_x86_64 \
             bash -c "
-              curl -sSf https://just.systems/install.sh | bash -s -- --to /usr/local/bin && \
+              curl --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors --retry-delay 2 --connect-timeout 10 --max-time 120 -fsSL https://just.systems/install.sh | bash -s -- --to /usr/local/bin && \
               just ci-setup-manylinux && \
               just ci-build true package
             "
@@ -61,7 +61,7 @@ jobs:
             -v ${{ github.workspace }}:/workspace -w /workspace \
             quay.io/pypa/manylinux2014_aarch64 \
             bash -c "
-              curl -sSf https://just.systems/install.sh | bash -s -- --to /usr/local/bin && \
+              curl --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors --retry-delay 2 --connect-timeout 10 --max-time 120 -fsSL https://just.systems/install.sh | bash -s -- --to /usr/local/bin && \
               just ci-setup-manylinux && \
               just ci-build true package
             "
