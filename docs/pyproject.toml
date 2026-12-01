@@ -1,6 +1,6 @@
 [project]
 name = "pulsing-docs"
-version = "0.1.6"
+version = "0.1.7"
 description = "Documentation for Pulsing - Backbone for Distributed AI Systems"
 readme = "README.md"
 requires-python = ">=3.10"
