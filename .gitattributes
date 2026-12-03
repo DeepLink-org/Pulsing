@@ -8,6 +8,8 @@
 *.[Zz][Ii][Pp]      binary
 *.[Tt][Gg][Zz]      binary
 *.fatbin            binary
+*.[Ww][Oo][Ff][Ff]        binary
+*.[Ww][Oo][Ff][Ff][22]    binary
 
 # Exclude test data files from linguist language detection
 lib/llm/tests/data/** linguist-vendored

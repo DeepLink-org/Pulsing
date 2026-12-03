@@ -1,3 +1,1890 @@
 {% extends "main.html" %}
+{#
+  Landing page, rendered only for docs/src/index.md (template: home.html). Every other page is
+  the standard Material layout. The wording is chosen per language at build time, so the other
+  language is neither rendered nor indexed. The markdown of index.md stays in the page, hidden,
+  so the home page keeps its entry in the search index (as before).
 
-{# Render the documented actor API rather than a separate product landing page. #}
+  The sections go into the theme's "hero" block, above the hidden docs text. That keeps the
+  theme's header a separate element, so it can be restyled into one quiet row for this page.
+
+  Fonts are self-hosted from assets/fonts (Manrope, JetBrains Mono, Noto Sans SC; all SIL OFL
+  1.1, licences included). The Chinese font is a subset of the characters this template uses; if
+  the wording changes, rebuild the subset or the missing characters fall back to the system font.
+
+  The illustrations are drawn by the script in the page: a field of small nodes that a pulse
+  sweeps through, behind the first and the last headline, and dark signal panels whose scenes
+  loop while they are on screen. Nothing is fetched and nothing is a screenshot; each panel says
+  so ("schematic"). One clock drives all of it, and it stops for anything that is off screen.
+
+  Numbers on this page come from three sources and say so next to themselves:
+    - design/fermat-council-results.md, the experiment report that lives in this repository;
+    - one write-review run (2026-12-02, pylint-5859) whose event log is embedded as letter
+      metadata only: time, sender, recipient, size, delivery time, verdict class. No letter bodies.
+      The block named D in the script at the bottom is that data; it was produced by
+      embed_replay.py in the experiment workspace (mx_pilot/site), which also checks the per-round
+      verdicts against the run's own round log and fails if they differ. To show another run,
+      regenerate that block from its log and paste it in place of the old one;
+    - design/write-review-team, for the two runs of the open-source example on its public task.
+#}
+{% set zh = config.theme.language == "zh" %}
+{% set repo = config.repo_url %}
+{% set i18n = {
+  "hub": "调度方", "hub_sub": "程序，不是模型", "team": "组建团队：{n} 个 worker 全部就绪", "round": "第 {r} 轮",
+  "fanout": "把补丁原样群发给 {n} 位审查员", "sendback": "打回：把审查意见原样发给 writer",
+  "patch": "补丁", "clean": "通过", "fix": "打回", "unclear": "未判", "end": "收尾",
+  "replay": "重播", "pause": "暂停", "play": "播放", "copied": "已复制", "copy_fail": "请按 Ctrl+C",
+  "rounds": "{n} 轮", "letters": "{n} 封信", "slowest": "最慢一封投递 {n} ms",
+  "sealed_ok": "封存的隐藏测试：通过", "sealed_bad": "封存的隐藏测试：未通过",
+  "p2p": "抽查 {n} 个原有测试，{k} 个被弄坏", "allpass": "最后一轮审查员全部通过",
+  "say_team": ["补丁", "群发 · 3 封信", "收结论", "打回", "下一轮"],
+  "say_mail": ["mail_send", "mail_read · mail_claim", "mail_reply", "mail_finish"],
+  "say_cluster": ["加入 · 种子地址", "互相发现 · 4 个 actor", "按名字找到 actor", "直接调用"],
+  "say_ray": ["经过对象存储", "直接调用 · 流式"]
+} if zh else {
+  "hub": "coordinator", "hub_sub": "a program, not a model", "team": "team formed: {n} workers ready", "round": "round {r}",
+  "fanout": "the patch, unchanged, to {n} reviewers", "sendback": "sent back: the reviews go to the writer as written",
+  "patch": "patch", "clean": "clean", "fix": "needs fix", "unclear": "unclear", "end": "done",
+  "replay": "Replay", "pause": "Pause", "play": "Play", "copied": "Copied", "copy_fail": "Press Ctrl+C",
+  "rounds": "{n} rounds", "letters": "{n} letters", "slowest": "slowest letter delivered in {n} ms",
+  "sealed_ok": "sealed hidden test: passed", "sealed_bad": "sealed hidden test: failed",
+  "p2p": "{n} existing tests sampled, {k} broken", "allpass": "last round: every reviewer passed it",
+  "say_team": ["patch", "fan-out · 3 letters", "verdicts", "send back", "next round"],
+  "say_mail": ["mail_send", "mail_read · mail_claim", "mail_reply", "mail_finish"],
+  "say_cluster": ["join · seed", "gossip · 4 actors", "resolve by name", "direct call"],
+  "say_ray": ["via object store", "direct call · stream"]
+} %}
+
+{# The browser-tab title of the home page; every other page keeps the title from its front matter #}
+{% block htmltitle %}
+  {% if zh %}<title>Pulsing · 把一群 agent 当一个团队来跑</title>
+  {% else %}<title>Pulsing · Run agents as a team</title>{% endif %}
+{% endblock %}
+
+{# The theme's default block here asks Google Fonts for Roboto. This page self-hosts the three fonts
+   it uses, so it makes no request to a third party; on a network where Google is unreachable the
+   page no longer waits for that stylesheet. The other pages of the site are not touched. #}
+{% block fonts %}{% endblock %}
+
+{# No section tabs on the home page: one quiet header row, like a product site #}
+{% block tabs %}{% endblock %}
+
+{% block hero %}
+  <style>
+    /* ---- fonts (self-hosted, SIL OFL 1.1; licence texts sit next to the files).
+       base_url is relative to the page (".." for the Chinese pages), the slash after it matters ---- */
+    @font-face { font-family: "Manrope"; font-style: normal; font-weight: 200 800; font-display: swap;
+      src: url("{{ base_url }}/assets/fonts/manrope-latin.woff2") format("woff2"); }
+    @font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 100 800; font-display: swap;
+      src: url("{{ base_url }}/assets/fonts/jetbrains-mono-latin.woff2") format("woff2"); }
+    @font-face { font-family: "Noto Sans SC Page"; font-style: normal; font-weight: 100 900; font-display: swap;
+      src: url("{{ base_url }}/assets/fonts/noto-sans-sc-page.woff2") format("woff2"); }
+
+    /* ---- tokens. They exist only on this page, because only this page carries this style block ---- */
+    :root {
+      --pl-bg: #f3f2ef;
+      --pl-surface: #ffffff;
+      --pl-surface-2: #f8f7f5;
+      --pl-ink: #1b1916;
+      --pl-ink-2: #5b5751;
+      --pl-ink-3: #8c877f;
+      --pl-line: #e5e2dc;
+      --pl-dot: rgba(27, 25, 22, .11);
+      --pl-accent: #4f46e5;
+      --pl-accent-hover: #4338ca;
+      --pl-accent-ink: #4f46e5;
+      --pl-accent-soft: rgba(79, 70, 229, .10);
+      --pl-glow: rgba(79, 70, 229, .17);
+      --pl-ok: #15803d;   --pl-ok-bg: #e3f3e8;
+      --pl-fix: #c2410c;  --pl-fix-bg: #fcebdf;
+      --pl-code-bg: #17161a;
+      --pl-code-ink: #e9e7e3;
+      --pl-code-dim: #8a8690;
+      --pl-code-kw: #bdb7ff;
+      --pl-code-st: #a4d9a8;
+      --pl-code-nu: #f2bd78;
+      --pl-code-dn: #93d2ee;
+      --pl-header-float: rgba(255, 255, 255, .86);
+      --pl-shadow-card: 0 1px 2px rgba(27, 25, 22, .04), 0 12px 32px -14px rgba(27, 25, 22, .12);
+      --pl-shadow-stage: 0 1px 2px rgba(27, 25, 22, .04), 0 44px 88px -36px rgba(27, 25, 22, .26);
+      --pl-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%234f46e5'/%3E%3Cpath d='M6.5 16h4.5l3-7 4 14 3-7h4.5' fill='none' stroke='%23fff' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+      --pl-font: "Manrope", "Noto Sans SC Page", "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+      --pl-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, "Noto Sans SC Page", monospace;
+    }
+    body[data-md-color-scheme="slate"] {
+      --pl-bg: #141312;
+      --pl-surface: #1d1c1a;
+      --pl-surface-2: #242320;
+      --pl-ink: #ecebe7;
+      --pl-ink-2: #aba69f;
+      --pl-ink-3: #7b776f;
+      --pl-line: #2e2c29;
+      --pl-dot: rgba(236, 235, 231, .10);
+      --pl-accent: #6d6af8;
+      --pl-accent-hover: #807dff;
+      --pl-accent-ink: #a8a6ff;
+      --pl-accent-soft: rgba(109, 106, 248, .17);
+      --pl-glow: rgba(109, 106, 248, .24);
+      --pl-ok: #5fd691;   --pl-ok-bg: rgba(95, 214, 145, .13);
+      --pl-fix: #ff9d60;  --pl-fix-bg: rgba(255, 157, 96, .13);
+      --pl-code-bg: #0f0e10;
+      --pl-header-float: rgba(29, 28, 26, .84);
+      --pl-shadow-card: 0 1px 2px rgba(0, 0, 0, .35), 0 12px 32px -14px rgba(0, 0, 0, .55);
+      --pl-shadow-stage: 0 1px 2px rgba(0, 0, 0, .35), 0 44px 88px -36px rgba(0, 0, 0, .7);
+    }
+
+    /* ---- the theme's header, made quiet: transparent on top, a floating bar once the page scrolls ---- */
+    body { background: var(--pl-bg); }
+    .md-header {
+      position: sticky; top: 0; background-color: transparent; color: var(--pl-ink);
+      font-family: var(--pl-font); border-bottom: 1px solid transparent;
+      transition: background-color .25s ease, border-color .25s ease, box-shadow .25s ease;
+    }
+    .md-header.md-header--shadow { box-shadow: none; }
+    .md-header.is-scrolled {
+      background-color: var(--pl-header-float);
+      -webkit-backdrop-filter: saturate(1.6) blur(14px); backdrop-filter: saturate(1.6) blur(14px);
+      border-bottom-color: var(--pl-line);
+      box-shadow: 0 1px 2px rgba(27, 25, 22, .04), 0 12px 32px -18px rgba(27, 25, 22, .18);
+    }
+    .md-header__inner { height: 64px; max-width: 1200px; padding: 0 24px; }
+    .md-header__button.md-logo { color: var(--pl-ink); }
+    .md-header__button.md-logo svg { display: none; }
+    .md-header__button.md-logo::before { content: ""; display: block; width: 26px; height: 26px; background: var(--pl-mark) center / contain no-repeat; }
+    .md-header__title { font-size: 16px; font-weight: 700; letter-spacing: -.015em; }
+    .md-header__topic .md-ellipsis { font-size: 0; }
+    .md-header__topic .md-ellipsis::after { content: "Pulsing"; font-size: 16px; }
+    .md-search__form { background: var(--pl-surface); border-radius: 10px; box-shadow: inset 0 0 0 1px var(--pl-line); }
+    .md-search__input { color: var(--pl-ink); font-family: var(--pl-font); font-size: 14px; }
+    .md-search__input::placeholder { color: var(--pl-ink-3); }
+    .md-search__icon, .md-search__options { color: var(--pl-ink-2); }
+    .md-search__icon:hover { color: var(--pl-ink); }
+    .md-header__source { color: var(--pl-ink-2); }
+    .md-source__icon { color: var(--pl-ink); }
+    .md-source__repository { font-weight: 600; }
+    .md-main { display: none; }              /* the docs text of index.md stays in the page for search, out of sight */
+    .md-footer { background: transparent; color: var(--pl-ink-3); font-family: var(--pl-font); }
+    .md-footer-meta { background: transparent; border-top: 1px solid var(--pl-line); font-size: 13px; }
+    .md-footer-meta .md-icon { color: var(--pl-ink-3); }
+
+    /* ---- landing page ---- */
+    .pl-page {
+      font-family: var(--pl-font); font-size: 16px; line-height: 1.65; color: var(--pl-ink);
+      overflow-x: clip; -webkit-font-smoothing: antialiased;
+    }
+    .pl-page *, .pl-page *::before, .pl-page *::after { box-sizing: border-box; }
+    .pl-page :where(p) { margin: 0; }
+    .pl-page :where(a) { color: inherit; text-decoration: none; }
+    .pl-wrap { max-width: 1200px; margin: 0 auto; padding: 0 24px; }
+    .pl-link { color: var(--pl-accent-ink); font-weight: 600; }
+    .pl-link:hover { text-decoration: underline; }
+
+    /* hero: a glow, and behind the text a field of small nodes that a pulse sweeps through (drawn by script) */
+    .pl-hero { position: relative; padding: 126px 0 104px; text-align: center; }
+    .pl-hero::before {
+      content: ""; position: absolute; inset: 0; pointer-events: none;
+      background: radial-gradient(58% 44% at 50% 0%, var(--pl-glow), transparent 72%);
+    }
+    .pl-field { position: absolute; inset: 0; z-index: 0; width: 100%; height: min(100%, 800px); pointer-events: none; }
+    .pl-hero > .pl-wrap, .pl-cta-sec > .pl-wrap { position: relative; z-index: 1; }
+    /* the headline rises a beat at a time; the rest of the hero follows */
+    .pl-beat { display: inline-block; white-space: nowrap; }
+    .pl-beat + .pl-beat { margin-left: .24em; }
+    .pl-beat > span {
+      display: inline-block; opacity: 0; transform: translateY(.46em); filter: blur(10px);
+      animation: pl-rise 1s cubic-bezier(.2, .7, .2, 1) forwards;
+    }
+    .pl-beat + .pl-beat > span { animation-delay: .13s; }
+    @keyframes pl-rise { to { opacity: 1; transform: none; filter: blur(0); } }
+    .pl-hero .pl-sub, .pl-hero .pl-stats, .pl-hero .pl-src, .pl-hero .pl-cta, .pl-hero .pl-stage, .pl-hero .pl-caption {
+      opacity: 0; animation: pl-in 1s ease-out forwards;
+    }
+    .pl-hero .pl-sub { animation-delay: .3s; }
+    .pl-hero .pl-stats { animation-delay: .44s; }
+    .pl-hero .pl-src { animation-delay: .52s; }
+    .pl-hero .pl-cta { animation-delay: .6s; }
+    .pl-hero .pl-stage { animation-delay: .74s; }
+    .pl-hero .pl-caption { animation-delay: 1s; }
+    /* the theme gives headings margins of their own; the spacing is set where each one is used */
+    .pl-page .pl-h1, .pl-page .pl-h2 { margin: 0; }
+    .pl-page code, .pl-page pre code { font-family: var(--pl-mono); }
+    .pl-h1 { font-size: clamp(36px, 4.1vw, 56px); line-height: 1.14; font-weight: 560; letter-spacing: -.022em; text-wrap: balance; }
+    .pl-h2 { font-size: clamp(26px, 2.6vw, 36px); line-height: 1.24; font-weight: 560; letter-spacing: -.02em; text-wrap: balance; }
+    .pl-sub { max-width: 760px; margin: 38px auto 0; font-size: 18px; line-height: 1.62; color: var(--pl-ink-2); text-wrap: balance; }
+    .pl-stats { list-style: none; padding: 0; margin: 36px 0 0; display: flex; justify-content: center; align-items: baseline; flex-wrap: wrap; gap: 12px 44px; }
+    .pl-stats li { display: flex; align-items: baseline; gap: 9px; font-size: 15px; color: var(--pl-ink-2); white-space: nowrap; }
+    .pl-stats b { font-size: 32px; font-weight: 560; letter-spacing: -.025em; color: var(--pl-ink); font-variant-numeric: tabular-nums; }
+    .pl-src { margin-top: 12px; font-size: 13px; color: var(--pl-ink-3); }
+    .pl-cta { margin-top: 30px; display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 12px; }
+    .pl-btn {
+      display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 16px; border-radius: 8px;
+      font-size: 14px; font-weight: 600; color: var(--pl-ink); background: var(--pl-surface);
+      box-shadow: inset 0 0 0 1px var(--pl-line), 0 1px 2px rgba(27, 25, 22, .05);
+      transition: transform .15s ease, box-shadow .15s ease, background-color .15s ease;
+    }
+    .pl-btn:hover { transform: translateY(-1px); box-shadow: inset 0 0 0 1px var(--pl-line), 0 8px 20px -10px rgba(27, 25, 22, .25); }
+    .pl-btn--primary { background: var(--pl-accent); color: #fff; box-shadow: 0 8px 22px -10px var(--pl-accent); }
+    .pl-btn--primary:hover { background: var(--pl-accent-hover); box-shadow: 0 10px 24px -8px var(--pl-accent); }
+    .pl-install {
+      display: inline-flex; align-items: center; height: 40px; padding: 0 6px 0 14px; border-radius: 8px;
+      background: var(--pl-surface); color: var(--pl-ink); font: 500 13px/1 var(--pl-mono);
+      box-shadow: inset 0 0 0 1px var(--pl-line), 0 1px 2px rgba(27, 25, 22, .05);
+    }
+    .pl-install .ps { color: var(--pl-ink-3); margin-right: 8px; user-select: none; }
+    .pl-copy {
+      height: 28px; margin-left: 14px; padding: 0 10px; border: 0; border-radius: 6px; cursor: pointer;
+      background: var(--pl-surface-2); color: var(--pl-ink-2); font: 600 12px/1 var(--pl-font);
+      box-shadow: inset 0 0 0 1px var(--pl-line);
+    }
+    .pl-copy:hover { color: var(--pl-ink); }
+
+    /* the stage: one real run replayed from its event log */
+    .pl-stage {
+      position: relative; margin-top: 60px; text-align: left; overflow: hidden; scroll-margin-top: 84px;
+      background: var(--pl-surface); border-radius: 22px;
+      box-shadow: var(--pl-shadow-stage), inset 0 0 0 1px var(--pl-line);
+    }
+    /* while the replay runs, a light travels along the top edge of the stage */
+    .pl-stage::before {
+      content: ""; position: absolute; left: 0; right: 0; top: 0; z-index: 2; height: 1px; pointer-events: none;
+      background: linear-gradient(90deg, transparent 32%, var(--pl-accent) 50%, transparent 68%);
+      opacity: 0; transform: translateX(-60%);
+    }
+    .pl-stage.is-playing::before { opacity: .9; animation: pl-scan 2.8s linear infinite; }
+    @keyframes pl-scan { from { transform: translateX(-60%); } to { transform: translateX(60%); } }
+    .pl-stage__bar { display: flex; align-items: center; gap: 16px; padding: 14px 14px 12px 22px; }
+    .pl-stage__title { display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 600; }
+    .pl-live { width: 8px; height: 8px; border-radius: 50%; background: var(--pl-accent); box-shadow: 0 0 0 4px var(--pl-accent-soft); }
+    .pl-rounds { list-style: none; display: flex; gap: 6px; margin: 0 0 0 auto; padding: 0; }
+    .pl-rounds li {
+      font-size: 12px; font-weight: 600; padding: 5px 11px; border-radius: 999px; color: var(--pl-ink-3); white-space: nowrap;
+      box-shadow: inset 0 0 0 1px var(--pl-line); transition: color .3s ease, background-color .3s ease;
+    }
+    .pl-rounds li.is-now { color: var(--pl-accent-ink); background: var(--pl-accent-soft); box-shadow: inset 0 0 0 1px transparent; }
+    .pl-rounds li.is-done { color: var(--pl-ink-2); box-shadow: inset 0 0 0 1px transparent; }
+    .pl-stage__btn {
+      height: 30px; padding: 0 12px; border: 0; border-radius: 7px; cursor: pointer; white-space: nowrap;
+      background: var(--pl-ink); color: var(--pl-bg); font: 600 12px/1 var(--pl-font);
+    }
+    .pl-stage__btn:hover { opacity: .86; }
+    .pl-stage__body { display: grid; grid-template-columns: minmax(0, 1fr) 380px; border-top: 1px solid var(--pl-line); }
+    .pl-graph { position: relative; }
+    .pl-count { position: absolute; left: 30px; top: 26px; display: grid; gap: 10px; font-size: 13px; color: var(--pl-ink-3); pointer-events: none; }
+    .pl-count b { margin-right: 8px; font-size: 46px; font-weight: 620; letter-spacing: -.03em; line-height: .9; color: var(--pl-ink); font-variant-numeric: tabular-nums; }
+    .pl-count__round { display: flex; align-items: center; gap: 7px; font-weight: 600; }
+    .pl-count__round i { width: 8px; height: 8px; border-radius: 50%; font-style: normal; }
+    .pl-count__round .c-ok { background: var(--pl-ok); } .pl-count__round .c-ok + span { color: var(--pl-ok); }
+    .pl-count__round .c-fix { background: var(--pl-fix); margin-left: 10px; } .pl-count__round .c-fix + span { color: var(--pl-fix); }
+    .pl-count__round em { font-style: normal; font-weight: 500; color: var(--pl-ink-3); }
+    .pl-stage__svg { display: block; width: 100%; height: auto; }
+    .pl-node rect { fill: var(--pl-surface); stroke: var(--pl-line); stroke-width: 1.25; }
+    .pl-node text { font: 600 13px var(--pl-font); fill: var(--pl-ink); }
+    .pl-node .sub { font: 500 11px var(--pl-font); fill: var(--pl-ink-3); }
+    .pl-node .st { font: 600 11px var(--pl-font); }
+    .pl-node.is-on rect { stroke: var(--pl-accent); stroke-opacity: .5; }
+    .pl-node.is-ok rect { fill: var(--pl-ok-bg); stroke: var(--pl-ok); stroke-opacity: 1; }
+    .pl-node.is-fix rect { fill: var(--pl-fix-bg); stroke: var(--pl-fix); stroke-opacity: 1; }
+    .pl-node.is-ok .st { fill: var(--pl-ok); }
+    .pl-node.is-fix .st { fill: var(--pl-fix); }
+    .pl-edge { stroke: var(--pl-line); stroke-width: 1.25; fill: none; transition: stroke .2s ease; }
+    .pl-edge.is-hot { stroke: var(--pl-accent); stroke-opacity: .6; }
+    .pl-halo { fill: var(--pl-accent); opacity: .2; }
+    .pl-dot { fill: var(--pl-accent); }
+    .pl-dot--ok, .pl-halo--ok { fill: var(--pl-ok); }
+    .pl-dot--fix, .pl-halo--fix { fill: var(--pl-fix); }
+    .pl-ledger { display: flex; flex-direction: column; padding: 14px 16px 12px; background: var(--pl-code-bg); color: var(--pl-code-ink); }
+    .pl-ledger__head {
+      display: flex; align-items: center; gap: 8px; padding-bottom: 10px; border-bottom: 1px solid rgba(255, 255, 255, .09);
+      font: 500 11.5px/1 var(--pl-mono); color: var(--pl-code-dim);
+    }
+    .pl-ledger__head i { width: 7px; height: 7px; border-radius: 50%; background: #4ade80; font-style: normal; }
+    .pl-ledger ol {
+      flex: 1; list-style: none; margin: 0; padding: 8px 0 0; min-height: 0; overflow: hidden;
+      display: flex; flex-direction: column; justify-content: flex-start;
+      font: 400 12px/1.8 var(--pl-mono);
+      -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 20px), rgba(0, 0, 0, .25)); mask-image: linear-gradient(to bottom, #000 calc(100% - 20px), rgba(0, 0, 0, .25));
+    }
+    .pl-ledger li { display: flex; gap: 10px; white-space: nowrap; animation: pl-in .28s ease-out both; }
+    @keyframes pl-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+    .pl-ledger .t { flex: none; width: 58px; text-align: right; color: var(--pl-code-dim); font-variant-numeric: tabular-nums; }
+    .pl-ledger .w { overflow: hidden; text-overflow: ellipsis; }
+    .pl-ledger .tag { flex: none; padding: 0 6px; border-radius: 4px; font-weight: 600; color: var(--pl-code-dim); }
+    .pl-ledger .tag--ok { color: #5fd691; background: rgba(95, 214, 145, .13); }
+    .pl-ledger .tag--fix { color: #ff9d60; background: rgba(255, 157, 96, .13); }
+    .pl-stage__foot { display: flex; align-items: center; gap: 18px; padding: 13px 14px 15px 22px; border-top: 1px solid var(--pl-line); font-size: 12px; color: var(--pl-ink-3); }
+    .pl-timeline { position: relative; flex: 1; height: 6px; border-radius: 999px; background: var(--pl-surface-2); box-shadow: inset 0 0 0 1px var(--pl-line); }
+    .pl-timeline i { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--pl-line); }
+    .pl-playhead { position: absolute; top: -4px; width: 2px; height: 14px; margin-left: -1px; border-radius: 2px; background: var(--pl-accent); transition: left .22s linear; }
+    .pl-legend { display: flex; gap: 14px; white-space: nowrap; }
+    .pl-legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .pl-legend i { width: 8px; height: 8px; border-radius: 50%; font-style: normal; background: var(--pl-accent); }
+    .pl-legend .l-ok { background: var(--pl-ok); }
+    .pl-legend .l-fix { background: var(--pl-fix); }
+    .pl-result { display: none; flex-wrap: wrap; gap: 8px; padding: 0 22px 20px; }
+    .pl-stage.is-done .pl-result { display: flex; animation: pl-in .5s ease-out both; }
+    .pl-chip { font-size: 12.5px; font-weight: 600; padding: 5px 11px; border-radius: 999px; color: var(--pl-ink-2); box-shadow: inset 0 0 0 1px var(--pl-line); }
+    .pl-chip--ok { color: var(--pl-ok); background: var(--pl-ok-bg); box-shadow: none; }
+    .pl-chip--bad { color: var(--pl-fix); background: var(--pl-fix-bg); box-shadow: none; }
+    .pl-caption { margin-top: 18px; font-size: 13px; line-height: 1.6; color: var(--pl-ink-3); }
+
+    /* sections */
+    .pl-sec { padding: 116px 0; border-top: 1px solid var(--pl-line); }
+    .pl-label { margin-bottom: 12px; font-size: 13px; line-height: 1.3; font-weight: 600; letter-spacing: .04em; color: var(--pl-ink-3); }
+    /* label and title on the left, the introduction on the right with its last line on the title's baseline */
+    .pl-head { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 440px); gap: 24px 72px; align-items: end; margin-bottom: 64px; }
+    .pl-head > p { font-size: 17px; line-height: 1.62; color: var(--pl-ink-2); }
+    /* the same two columns with the text beside the content instead of above it */
+    .pl-side { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.55fr); gap: 40px 96px; align-items: start; }
+    .pl-side__head { position: sticky; top: 104px; }
+    .pl-side__intro { margin-top: 18px; font-size: 17px; line-height: 1.62; color: var(--pl-ink-2); }
+    .pl-sec .pl-side__head .pl-note { margin-top: 28px; font-size: 14.5px; }
+    .pl-side__head .pl-note a { font-weight: 600; color: var(--pl-accent-ink); }
+    .pl-reveal { opacity: 0; transform: translateY(14px); transition: opacity .7s ease, transform .7s cubic-bezier(.2, .7, .2, 1); }
+    .pl-reveal.is-in { opacity: 1; transform: none; }
+
+    .pl-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+    .pl-card {
+      display: flex; flex-direction: column; overflow: hidden; background: var(--pl-surface); border-radius: 18px;
+      box-shadow: var(--pl-shadow-card), inset 0 0 0 1px var(--pl-line);
+      transition: transform .25s cubic-bezier(.2, .7, .2, 1), box-shadow .25s ease;
+    }
+    .pl-card:hover { transform: translateY(-4px); box-shadow: 0 2px 4px rgba(27, 25, 22, .04), 0 28px 52px -22px rgba(27, 25, 22, .28), inset 0 0 0 1px var(--pl-line); }
+    .pl-card__body { display: flex; flex: 1; flex-direction: column; gap: 8px; padding: 20px 20px 22px; }
+    .pl-card h3 { margin: 0; font-size: 17px; font-weight: 620; letter-spacing: -.012em; }
+    .pl-card p { font-size: 14.5px; line-height: 1.62; color: var(--pl-ink-2); }
+    .pl-card .more { margin-top: auto; padding-top: 14px; font-size: 13.5px; font-weight: 600; color: var(--pl-accent-ink); }
+
+    .pl-panel { background: var(--pl-surface); border-radius: 20px; padding: 30px; box-shadow: var(--pl-shadow-card), inset 0 0 0 1px var(--pl-line); }
+    .pl-flow { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 22px; align-items: stretch; }
+    .pl-steps { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 2px; }
+    .pl-break { flex-basis: 100%; height: 0; }
+    .pl-state { padding: 9px 15px; border-radius: 999px; background: var(--pl-surface-2); font: 600 13px/1.2 var(--pl-mono); box-shadow: inset 0 0 0 1px var(--pl-line); }
+    .pl-state--ok { color: var(--pl-ok); background: var(--pl-ok-bg); box-shadow: inset 0 0 0 1px var(--pl-ok); }
+    .pl-state--fix { color: var(--pl-fix); background: var(--pl-fix-bg); box-shadow: inset 0 0 0 1px var(--pl-fix); }
+    .pl-arrow { padding: 0 10px; text-align: center; font-size: 16px; line-height: 1; color: var(--pl-ink-3); }
+    .pl-arrow i { display: block; margin-bottom: 4px; font: 500 10.5px/1.3 var(--pl-mono); font-style: normal; }
+    .pl-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 26px; padding-top: 22px; border-top: 1px dashed var(--pl-line); }
+    .pl-tools code { padding: 4px 10px; border-radius: 7px; background: var(--pl-surface-2); font: 500 12.5px/1.2 var(--pl-mono); box-shadow: inset 0 0 0 1px var(--pl-line); }
+    .pl-rules { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    .pl-rule { padding: 20px 22px; background: var(--pl-surface); border-radius: 18px; box-shadow: var(--pl-shadow-card), inset 0 0 0 1px var(--pl-line); }
+    .pl-rule b { display: block; margin-bottom: 4px; font-size: 15px; font-weight: 620; }
+    .pl-rule p { font-size: 14px; line-height: 1.62; color: var(--pl-ink-2); }
+    .pl-flow .pl-caption { margin-top: 18px; }
+
+    .pl-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; align-items: stretch; }
+    .pl-panel h3 { margin: 0 0 6px; font-size: 19px; font-weight: 620; letter-spacing: -.012em; }
+    .pl-panel .sub { margin-bottom: 20px; font-size: 14.5px; line-height: 1.6; color: var(--pl-ink-3); }
+    .pl-facts { margin: 0; }
+    .pl-facts > div { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 16px; padding: 11px 0; border-top: 1px solid var(--pl-line); font-size: 14.5px; }
+    .pl-facts > div:first-child { padding-top: 0; border-top: 0; }
+    .pl-facts dt { color: var(--pl-ink-3); }
+    .pl-facts dd { margin: 0; }
+    .pl-facts .num { font-weight: 700; font-variant-numeric: tabular-nums; }
+    .pl-quote { margin-top: 16px; padding: 13px 16px; border-left: 3px solid var(--pl-accent); border-radius: 0 12px 12px 0; background: var(--pl-accent-soft); font-size: 14.5px; }
+    .pl-panel .more { display: inline-block; margin-top: 18px; font-size: 14px; font-weight: 600; color: var(--pl-accent-ink); }
+
+    .pl-runtime { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.06fr); gap: 22px; align-items: stretch; }
+    /* code sits in a dark window with a name plate; it scrolls sideways on narrow screens, without a visible bar */
+    .pl-code {
+      margin: 0; padding: 22px 26px; overflow: auto; scrollbar-width: none; tab-size: 4; border-radius: 20px;
+      background: var(--pl-code-bg); color: var(--pl-code-ink); font: 400 13px/1.72 var(--pl-mono);
+      box-shadow: var(--pl-shadow-card), inset 0 0 0 1px rgba(255, 255, 255, .06);
+    }
+    .pl-code::-webkit-scrollbar { display: none; }
+    .pl-code .cm { color: var(--pl-code-dim); }
+    .pl-code .kw { color: var(--pl-code-kw); }
+    .pl-code .st { color: var(--pl-code-st); }
+    .pl-code .nu { color: var(--pl-code-nu); }
+    .pl-code .dn { color: var(--pl-code-dn); }
+    .pl-window { display: flex; flex-direction: column; overflow: hidden; border-radius: 20px; background: var(--pl-code-bg); box-shadow: var(--pl-shadow-card), inset 0 0 0 1px rgba(255, 255, 255, .06); }
+    .pl-window .pl-code { flex: 1; border-radius: 0; box-shadow: none; }
+    .pl-window__bar {
+      display: flex; align-items: center; gap: 7px; flex: none; height: 42px; padding: 0 18px; border-bottom: 1px solid rgba(255, 255, 255, .08);
+      color: var(--pl-code-dim); font: 500 12px/1 var(--pl-mono);
+    }
+    .pl-window__bar i { width: 10px; height: 10px; border-radius: 50%; background: rgba(255, 255, 255, .13); font-style: normal; }
+    .pl-window__bar span { margin-left: 10px; color: var(--pl-code-ink); }
+    .pl-window__bar b { margin-left: auto; font-weight: 500; }
+    /* four runtime facts as a list: text on the left, the call that goes with it on the right */
+    .pl-tiles { display: grid; grid-template-rows: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .pl-tile {
+      display: flex; align-items: center; justify-content: space-between; gap: 24px; min-width: 0; padding: 20px 24px;
+      background: var(--pl-surface); border-radius: 18px; box-shadow: var(--pl-shadow-card), inset 0 0 0 1px var(--pl-line);
+    }
+    .pl-tile > div { min-width: 0; }
+    .pl-tile h3 { margin: 0 0 5px; font-size: 15.5px; font-weight: 620; }
+    .pl-tile p { font-size: 14px; line-height: 1.6; color: var(--pl-ink-2); }
+    .pl-tile code {
+      flex: none; padding: 7px 11px; border-radius: 8px; background: var(--pl-surface-2); white-space: nowrap;
+      font: 500 12.5px/1.3 var(--pl-mono); color: var(--pl-ink-2); box-shadow: inset 0 0 0 1px var(--pl-line);
+    }
+
+    .pl-limits { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    .pl-limit { padding: 22px 24px; background: var(--pl-surface-2); border-radius: 18px; box-shadow: inset 0 0 0 1px var(--pl-line); font-size: 14.5px; line-height: 1.62; color: var(--pl-ink-2); }
+    .pl-limit b { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; font-size: 15.5px; font-weight: 620; color: var(--pl-ink); }
+    .pl-limit b::before { content: ""; flex: none; width: 8px; height: 8px; border: 1.5px solid var(--pl-ink-3); border-radius: 50%; }
+    .pl-sec .pl-note { margin-top: 22px; font-size: 13.5px; color: var(--pl-ink-3); }
+
+    .pl-steps3 { display: grid; gap: 36px; }
+    .pl-step { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 22px; align-items: start; }
+    .pl-step__n { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: var(--pl-ink); color: var(--pl-bg); font-size: 15px; font-weight: 700; }
+    .pl-step h3 { margin: 7px 0 6px; font-size: 17px; font-weight: 620; }
+    .pl-step > div > p { margin-bottom: 14px; font-size: 14.5px; line-height: 1.62; color: var(--pl-ink-2); }
+    .pl-step .pl-link { display: inline-block; margin-top: 14px; font-size: 14px; }
+
+    .pl-faq details { padding: 20px 0; border-top: 1px solid var(--pl-line); }
+    .pl-faq details:last-of-type { border-bottom: 1px solid var(--pl-line); }
+    .pl-faq summary { list-style: none; cursor: pointer; font-size: 17px; font-weight: 620; letter-spacing: -.01em; }
+    .pl-faq summary::-webkit-details-marker { display: none; }
+    .pl-faq summary::after { content: "+"; float: right; font-size: 22px; font-weight: 400; line-height: 1; color: var(--pl-ink-3); }
+    .pl-faq details[open] summary::after { content: "–"; }
+    .pl-faq details p { margin-top: 12px; font-size: 15px; line-height: 1.7; color: var(--pl-ink-2); }
+
+    .pl-cta-sec { padding: 174px 0 128px; text-align: center; }
+    .pl-cta-sec .pl-sub { margin: 46px auto 30px; }
+    .pl-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 28px; margin-top: 36px; font-size: 14.5px; font-weight: 600; }
+    .pl-links a:hover { color: var(--pl-accent-ink); }
+
+    /* ---- pulse and signal ----
+       The illustrations are dark panels with thin lines and glowing packets, drawn in the page itself:
+       no screenshot of a product, nothing to download. Each one says "schematic". */
+    :root {
+      --pl-cyan: #0e9fb7;
+      --pl-panel: #111017; --pl-panel-2: #17161f;
+      --pl-panel-ink: #ebe9f4; --pl-panel-dim: #807b96; --pl-panel-line: rgba(235, 233, 244, .10);
+      --pl-accent-line: rgba(79, 70, 229, .42);
+    }
+    body[data-md-color-scheme="slate"] {
+      --pl-cyan: #5ad1e6;
+      --pl-panel: #0e0d13; --pl-panel-2: #14131b; --pl-panel-line: rgba(235, 233, 244, .13);
+      --pl-accent-line: rgba(109, 106, 248, .62);
+    }
+    .pl-stats b i { margin-left: 3px; font-style: normal; font-size: .58em; font-weight: 600; letter-spacing: 0; color: var(--pl-ink-2); }
+    /* a small "i" beside each number: where the number comes from, on hover and on focus */
+    .pl-info {
+      position: relative; display: inline-grid; place-items: center; flex: none; align-self: center; width: 16px; height: 16px; margin-left: -3px; padding: 0;
+      border: 1px solid var(--pl-line); border-radius: 50%; background: var(--pl-surface); color: var(--pl-ink-2);
+      font: 700 9px/1 var(--pl-font); cursor: help;
+    }
+    .pl-info::after {
+      content: attr(data-tip); position: absolute; left: 50%; bottom: calc(100% + 9px); z-index: 6; width: max-content; max-width: 250px;
+      padding: 9px 12px; border-radius: 10px; background: var(--pl-ink); color: var(--pl-bg);
+      font: 500 12.5px/1.5 var(--pl-font); font-weight: 500; text-align: left; white-space: normal;
+      opacity: 0; transform: translate(-50%, 4px); pointer-events: none; transition: opacity .18s ease, transform .18s ease;
+      box-shadow: 0 14px 30px -12px rgba(0, 0, 0, .45);
+    }
+    .pl-info:hover::after, .pl-info:focus::after { opacity: 1; transform: translate(-50%, 0); }
+    .pl-live { animation: pl-breath 2.6s ease-in-out infinite; }
+    @keyframes pl-breath { 0%, 100% { box-shadow: 0 0 0 3px var(--pl-accent-soft); } 50% { box-shadow: 0 0 0 8px rgba(79, 70, 229, 0); } }
+    .pl-btn--primary { animation: pl-glow 3.8s ease-in-out infinite; }
+    @keyframes pl-glow { 0%, 100% { box-shadow: 0 8px 22px -12px var(--pl-accent); } 50% { box-shadow: 0 10px 28px -8px var(--pl-accent); } }
+
+    /* a signal panel: a dark plate with a fine grid, a status line, and a scene drawn by script.
+       It keeps the proportions of its scene, so the scene is never cut off */
+    .pl-sig {
+      position: relative; aspect-ratio: 300 / 170; overflow: hidden; color: var(--pl-panel-ink); isolation: isolate;
+      background: radial-gradient(120% 90% at 50% -20%, var(--hue-soft) 0%, transparent 62%), linear-gradient(180deg, var(--pl-panel-2), var(--pl-panel));
+      border-bottom: 1px solid rgba(255, 255, 255, .07);
+    }
+    .pl-sig::before {
+      content: ""; position: absolute; inset: 0; opacity: .6; pointer-events: none;
+      background-image: linear-gradient(var(--pl-panel-line) 1px, transparent 1px), linear-gradient(90deg, var(--pl-panel-line) 1px, transparent 1px);
+      background-size: 28px 28px;
+      -webkit-mask-image: radial-gradient(90% 90% at 50% 60%, #000, transparent); mask-image: radial-gradient(90% 90% at 50% 60%, #000, transparent);
+    }
+    .pl-sig::after {
+      content: ""; position: absolute; inset: 0; z-index: 2; opacity: 0; pointer-events: none; transition: opacity .35s ease;
+      background: radial-gradient(190px circle at var(--mx, 50%) var(--my, 0%), rgba(255, 255, 255, .09), transparent 70%);
+    }
+    .pl-card:hover .pl-sig::after { opacity: 1; }
+    .pl-sig svg { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; overflow: visible; }
+    .pl-sig__bar {
+      position: absolute; left: 14px; right: 14px; top: 12px; z-index: 1; display: flex; align-items: center; gap: 8px;
+      font: 500 10.5px/1 var(--pl-mono); color: var(--pl-panel-dim); white-space: nowrap;
+    }
+    .pl-sig__bar i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--hue); box-shadow: 0 0 0 3px var(--hue-soft); }
+    .pl-sig__bar span { overflow: hidden; text-overflow: ellipsis; }
+    .pl-sig__bar b { margin-left: auto; font-weight: 500; color: var(--pl-panel-dim); }
+    .pl-sig .nd rect { fill: rgba(255, 255, 255, .045); stroke: rgba(235, 233, 244, .2); stroke-width: 1.2; transition: stroke .25s ease, fill .25s ease; }
+    .pl-sig .nd.dashed rect { stroke-dasharray: 4 4; }
+    .pl-sig .nd.on rect { stroke: var(--hue); fill: var(--hue-soft); }
+    .pl-sig .nd.ok rect { stroke: #5fd691; fill: rgba(95, 214, 145, .14); }
+    .pl-sig .nd.fix rect { stroke: #ff9d60; fill: rgba(255, 157, 96, .14); }
+    .pl-sig .nd text { font: 600 12px var(--pl-mono); fill: var(--pl-panel-ink); }
+    .pl-sig text.dim { font-size: 10.5px; font-weight: 500; fill: var(--pl-panel-dim); }
+    .pl-sig .e { fill: none; stroke: rgba(235, 233, 244, .18); stroke-width: 1.2; transition: stroke .25s ease; }
+    .pl-sig .e.dash { stroke-dasharray: 3 4; }
+    .pl-sig .e.hot { stroke: var(--hue); }
+    .pl-sig .e.hot.fix { stroke: #ff9d60; }
+    .pl-sig .frame { fill: none; stroke: rgba(235, 233, 244, .18); stroke-width: 1.2; stroke-dasharray: 4 5; transition: stroke .3s ease; }
+    .pl-sig .frame.on { stroke: var(--hue); }
+    .pl-sig .ray { fill: rgba(255, 255, 255, .05); stroke: rgba(235, 233, 244, .22); stroke-width: 1.2; }
+    .pl-sig .ring { fill: none; stroke: var(--hue); stroke-width: 1.2; opacity: .75; }
+    .pl-sig .core { fill: var(--hue); }
+    .pl-sig .dot { fill: var(--hue); opacity: .8; transition: opacity .3s ease; }
+    .pl-sig .dot.off { opacity: .18; }
+    .pl-sig .slot { stroke: rgba(17, 16, 23, .9); }
+    .pl-sig .flag rect { fill: var(--hue); }
+    .pl-sig .flag path { fill: none; stroke: var(--hue); stroke-width: 1.6; stroke-linecap: round; }
+    .pl-sig .pk { transition: opacity .1s linear; }
+    .pl-sig .pk rect, .pl-sig .pk circle { fill: currentColor; }
+    .pl-sig .pk .halo { opacity: .2; }
+    .pl-sig .pk .flap { fill: none; stroke: #111017; stroke-width: 1.1; }
+
+    /* how a letter moves: the states of the mailbox as a track; two letters, two endings */
+    .pl-life { display: block; width: 100%; max-width: 560px; height: auto; margin: 4px auto 8px; }
+    .pl-life .st rect { fill: var(--pl-surface-2); stroke: var(--pl-line); stroke-width: 1.2; transition: stroke .3s ease, fill .3s ease; }
+    .pl-life .st text { font: 600 12.5px var(--pl-mono); fill: var(--pl-ink-2); transition: fill .3s ease; }
+    .pl-life .st.on rect { stroke: var(--pl-accent); fill: var(--pl-accent-soft); }
+    .pl-life .st.on text { fill: var(--pl-ink); }
+    .pl-life .st.ok rect { stroke: var(--pl-ok); fill: var(--pl-ok-bg); } .pl-life .st.ok text { fill: var(--pl-ok); }
+    .pl-life .st.fix rect { stroke: var(--pl-fix); fill: var(--pl-fix-bg); } .pl-life .st.fix text { fill: var(--pl-fix); }
+    .pl-life .ln { fill: none; stroke: var(--pl-line); stroke-width: 1.3; transition: stroke .3s ease; }
+    .pl-life .ln.dash { stroke-dasharray: 3 5; }
+    .pl-life .ln.hot { stroke: var(--pl-accent); }
+    .pl-life .ln.hot.fix { stroke: var(--pl-fix); }
+    .pl-life text.t { font: 600 11px var(--pl-mono); fill: var(--pl-ink-3); transition: fill .3s ease; }
+    .pl-life text.t.hot { fill: var(--pl-accent-ink); }
+    .pl-life text.t.hot.fix { fill: var(--pl-fix); }
+    .pl-life .pk circle { fill: currentColor; }
+    .pl-life .pk .halo { opacity: .18; }
+    .pl-life .lease { fill: var(--pl-surface-2); stroke: var(--pl-line); stroke-width: 1; }
+    .pl-life .lease__fill { fill: var(--pl-accent); }
+    .pl-life .lease__fill.low { fill: var(--pl-fix); }
+    .pl-tools code { transition: color .25s ease, box-shadow .25s ease, background-color .25s ease; }
+    .pl-tools code.is-hot { color: var(--pl-accent-ink); background: var(--pl-accent-soft); box-shadow: inset 0 0 0 1px var(--pl-accent-line); }
+
+    /* the verdicts of each round as one bar: orange for "needs fix", green for "clean" */
+    .pl-bars { display: grid; gap: 8px; margin: 0 0 20px; }
+    .pl-bars__head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px; font: 600 12px/1 var(--pl-mono); color: var(--pl-ink-3); }
+    .pl-bars__head span + span { display: inline-flex; align-items: center; gap: 6px; }
+    .pl-bars__head i { width: 8px; height: 8px; border-radius: 50%; margin-left: 8px; }
+    .pl-bars__head i:first-child { margin-left: 0; }
+    .pl-bars__head .fix { background: var(--pl-fix); } .pl-bars__head .ok { background: var(--pl-ok); }
+    .pl-bar { display: grid; grid-template-columns: 24px minmax(0, 1fr) 48px; align-items: center; gap: 12px; }
+    .pl-bar span, .pl-bar b { font: 600 12px/1 var(--pl-mono); color: var(--pl-ink-3); white-space: nowrap; }
+    .pl-bar b { text-align: right; color: var(--pl-ink-2); font-variant-numeric: tabular-nums; }
+    .pl-bar__track { display: flex; gap: 3px; height: 10px; }
+    .pl-bar__track i { display: block; border-radius: 999px; transform: scaleX(0); transform-origin: 0 50%; transition: transform .8s cubic-bezier(.2, .7, .2, 1); transition-delay: calc(var(--d) * 1ms); }
+    .is-in .pl-bar__track i { transform: none; }
+    .pl-bar__track .fix { flex: 0 0 var(--fix); background: var(--pl-fix); }
+    .pl-bar__track .ok { flex: 1; background: var(--pl-ok); }
+
+    /* runtime: the tile and the lines of code it is about light up together */
+    .pl-tile { position: relative; transition: transform .35s cubic-bezier(.2, .7, .2, 1), box-shadow .35s ease; }
+    .pl-tile::before {
+      content: ""; position: absolute; left: 0; top: 14px; bottom: 14px; width: 3px; border-radius: 0 3px 3px 0;
+      background: var(--pl-accent); opacity: 0; transform: scaleY(.3); transition: opacity .35s ease, transform .35s cubic-bezier(.2, .7, .2, 1);
+    }
+    .pl-tile.is-hot { box-shadow: var(--pl-shadow-card), inset 0 0 0 1px var(--pl-accent-line); transform: translateX(4px); }
+    .pl-stagger > .pl-tile.is-hot { transform: translateX(4px); }
+    .pl-tile.is-hot::before { opacity: 1; transform: none; }
+    .pl-tile code { transition: color .3s ease, box-shadow .3s ease, background-color .3s ease; }
+    .pl-tile.is-hot code { color: var(--pl-accent-ink); background: var(--pl-accent-soft); box-shadow: inset 0 0 0 1px var(--pl-accent-line); }
+    .pl-code .ln { border-radius: 5px; -webkit-box-decoration-break: clone; box-decoration-break: clone; transition: background-color .35s ease, box-shadow .35s ease; }
+    .pl-code .ln.is-hot { background: rgba(139, 132, 255, .14); box-shadow: -2px 0 0 #8b84ff; }
+
+    /* a pulse runs along the top edge of a section the first time it comes into view */
+    .pl-sec { position: relative; }
+    .pl-sec::after {
+      content: ""; position: absolute; left: 0; right: 0; top: -1px; height: 1px; pointer-events: none;
+      background: linear-gradient(90deg, transparent 44%, var(--pl-accent) 50%, transparent 56%);
+      opacity: 0; transform: translateX(-100%);
+    }
+    .pl-sec.is-seen::after { animation: pl-wire 1.7s cubic-bezier(.4, 0, .2, 1) .1s both; }
+    @keyframes pl-wire {
+      0% { opacity: 0; transform: translateX(-100%); } 12% { opacity: .9; } 88% { opacity: .9; } 100% { opacity: 0; transform: translateX(100%); }
+    }
+    /* how far down the page the reader is, as a thin line under the header */
+    .pl-progress {
+      position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; pointer-events: none;
+      background: linear-gradient(90deg, var(--pl-accent), var(--pl-cyan)); transform-origin: 0 50%; transform: scaleX(0);
+      opacity: 0; transition: opacity .3s ease;
+    }
+    .md-header.is-scrolled .pl-progress { opacity: 1; }
+    /* the items of a row arrive one after another; afterwards they behave as usual */
+    .pl-stagger > * {
+      opacity: 0; transform: translateY(16px);
+      transition: opacity .7s ease, transform .7s cubic-bezier(.2, .7, .2, 1), box-shadow .25s ease;
+      transition-delay: calc(var(--i, 0) * 80ms), calc(var(--i, 0) * 80ms), 0s;
+    }
+    .pl-stagger.is-in > * { opacity: 1; transform: none; }
+    .pl-stagger > .pl-card:hover { transform: translateY(-4px); }
+    .pl-stagger > :nth-child(2) { --i: 1; } .pl-stagger > :nth-child(3) { --i: 2; } .pl-stagger > :nth-child(4) { --i: 3; } .pl-stagger > :nth-child(5) { --i: 4; }
+    .pl-stagger.is-settled > * { transition: transform .25s cubic-bezier(.2, .7, .2, 1), box-shadow .25s ease; transition-delay: 0s; }
+
+    @media (max-width: 1000px) {
+      .pl-hero { padding: 80px 0 72px; }
+      .pl-head, .pl-flow, .pl-two, .pl-runtime, .pl-side { grid-template-columns: 1fr; }
+      .pl-side__head { position: static; }
+      .pl-side__intro { max-width: 560px; }
+      .pl-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .pl-stage__body { grid-template-columns: 1fr; }
+      .pl-count { left: 20px; top: 18px; } .pl-count b { font-size: 34px; }
+      .pl-ledger { min-height: 232px; }
+      .pl-sec { padding: 88px 0; }
+    }
+    @media (max-width: 600px) {
+      .pl-cards, .pl-rules, .pl-limits { grid-template-columns: 1fr; }
+      .pl-tile { flex-direction: column; align-items: flex-start; gap: 12px; }
+      .pl-tile code { white-space: normal; overflow-wrap: anywhere; }
+      .pl-stats { flex-direction: column; align-items: center; gap: 10px; }
+      .pl-stage__bar { flex-wrap: wrap; }
+      .pl-rounds { margin-left: 0; }
+      .pl-stage__foot { flex-wrap: wrap; }
+      .pl-sec { padding: 72px 0; }
+      .pl-stats li { position: relative; flex-wrap: wrap; justify-content: center; row-gap: 2px; white-space: normal; }
+      .pl-stats b { order: 1; }
+      .pl-stats li > span { order: 3; flex-basis: 100%; text-align: center; }
+      .pl-info { position: static; order: 2; margin: 0 0 0 4px; }
+      .pl-info::after { left: 50%; right: auto; transform: translate(-50%, 4px); }
+      .pl-info:hover::after, .pl-info:focus::after { transform: translate(-50%, 0); }
+      .pl-life { max-width: 320px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .pl-ledger li, .pl-stage.is-done .pl-result { animation: none; }
+      .pl-card, .pl-btn, .pl-reveal { transition: none; }
+      .pl-reveal { opacity: 1; transform: none; }
+      .pl-playhead { transition: none; }
+      .pl-beat > span, .pl-hero .pl-sub, .pl-hero .pl-stats, .pl-hero .pl-src, .pl-hero .pl-cta, .pl-hero .pl-stage, .pl-hero .pl-caption {
+        animation: none; opacity: 1; transform: none; filter: none;
+      }
+      .pl-live, .pl-btn--primary, .pl-sec.is-seen::after, .pl-stage.is-playing::before { animation: none; }
+      .pl-stagger > * { transition: none; opacity: 1; transform: none; }
+      .pl-bar__track i { transition: none; transform: none; }
+      .pl-progress { display: none; }
+    }
+  </style>
+  <noscript><style>.pl-reveal, .pl-stagger > * { opacity: 1; transform: none; }</style></noscript>
+
+  <div class="pl-page">
+
+    <!-- hero -->
+    <section class="pl-hero">
+      <canvas class="pl-field" data-field aria-hidden="true"></canvas>
+      <div class="pl-wrap">
+        <h1 class="pl-h1" aria-label="{{ '把一群 agent 当一个团队来跑' if zh else 'Run agents as a team.' }}">
+          {%- if zh %}<span class="pl-beat"><span>把一群 agent</span></span><span class="pl-beat"><span>当一个团队来跑</span></span>
+          {%- else %}<span class="pl-beat"><span>Run agents</span></span><span class="pl-beat"><span>as a team.</span></span>{% endif %}
+        </h1>
+        <p class="pl-sub">{{ "一个 writer、几个审查员、一个调度方，在同一个集群里互发信件。每一封信都写进只追加的事件日志，可以离线回放。" if zh else "A writer, a few reviewers and a coordinator, exchanging letters on one cluster. Every letter lands in an append-only log that replays offline." }}</p>
+        <ul class="pl-stats">
+          <li>
+            <b data-count="20">20</b><span>{{ "个 agent，同机协作 600 秒" if zh else "agents working together on one machine for 600 s" }}</span>
+            <button type="button" class="pl-info" aria-label="{{ '这个数字的来源' if zh else 'Where this number comes from' }}" data-tip="{{ '20 个 agent：2 个根 agent 和 18 个子 agent，同一台机器，600 秒预算。来自仓库里的费马协作实验报告。' if zh else '20 agents: two roots and eighteen subagents, one machine, a 600 s budget. From the Fermat council report in this repository.' }}">i</button>
+          </li>
+          <li>
+            <b data-count="307">307</b><span>{{ "封信，零工具错误" if zh else "letters, zero tool errors" }}</span>
+            <button type="button" class="pl-info" aria-label="{{ '这个数字的来源' if zh else 'Where this number comes from' }}" data-tip="{{ '这次运行一共送出 307 封信；工具错误、缺失响应、actor 拒绝操作都是 0。' if zh else '307 letters sent in that run. Tool errors, missing responses and actor refusals: all zero.' }}">i</button>
+          </li>
+          <li>
+            <b><span data-count="3.6" data-dec="1">3.6</span><i>ms</i></b><span>{{ "发一封信的服务端处理耗时（p50）" if zh else "server-side time to send a letter (p50)" }}</span>
+            <button type="button" class="pl-info" aria-label="{{ '这个数字的来源' if zh else 'Where this number comes from' }}" data-tip="{{ '服务端处理一次发送：p50 3.644 ms，p95 4.966 ms。只算服务端，不含网络和模型；单机、低负载，不是容量基准。' if zh else 'Server-side time to handle one send: p50 3.644 ms, p95 4.966 ms. Server side only, without the network or the model; one machine, light load, not a capacity benchmark.' }}">i</button>
+          </li>
+        </ul>
+        <p class="pl-src">{{ "数字来自仓库里的" if zh else "From the " }}<a class="pl-link" href="design/fermat-council-results/">{{ "费马协作实验报告" if zh else "Fermat council report" }}</a>{{ "：同机、低负载，不是容量基准。" if zh else " in this repository: one machine, a light load, not a capacity benchmark." }}</p>
+        <div class="pl-cta">
+          <a class="pl-btn pl-btn--primary" href="#quickstart">{{ "三分钟上手" if zh else "Get started" }}</a>
+          <a class="pl-btn" href="quickstart/">{{ "文档" if zh else "Documentation" }}</a>
+          <a class="pl-btn" href="{{ repo }}" target="_blank" rel="noopener">GitHub ↗</a>
+          <div class="pl-install">
+            <code><span class="ps">$</span>pip install pulsing</code>
+            <button type="button" class="pl-copy" data-copy="pip install pulsing" aria-label="{{ '复制安装命令' if zh else 'Copy the install command' }}">{{ "复制" if zh else "Copy" }}</button>
+          </div>
+        </div>
+
+        <div class="pl-stage" id="pl-replay" role="img" aria-label="{{ '一次真实写审运行的账本回放：一个 writer 和八个审查员，三轮，七十六封信。' if zh else 'Replay of a real write-review run from its event log: one writer, eight reviewers, three rounds, 76 letters.' }}">
+          <div class="pl-stage__bar">
+            <div class="pl-stage__title"><span class="pl-live"></span>{{ "一次真实的写审运行 · 账本回放" if zh else "A real write-review run, replayed from its log" }}</div>
+            <ol class="pl-rounds" data-rounds aria-hidden="true"></ol>
+            <button type="button" class="pl-stage__btn" data-play>{{ i18n.pause }}</button>
+          </div>
+          <div class="pl-stage__body">
+            <div class="pl-graph">
+              <div class="pl-count" aria-hidden="true">
+                <div><b data-n>0</b>{{ "封已送出的信" if zh else "letters sent" }}</div>
+                <div class="pl-count__round"><em>{{ "本轮" if zh else "this round" }}</em><i class="c-ok"></i><span data-ok>0</span><i class="c-fix"></i><span data-fix>0</span></div>
+              </div>
+            <svg class="pl-stage__svg" viewBox="0 0 720 404" aria-hidden="true">
+              <defs>
+                <filter id="pl-sh" x="-20%" y="-20%" width="140%" height="160%">
+                  <feDropShadow dx="0" dy="1.5" stdDeviation="2" flood-color="#1b1916" flood-opacity=".10"></feDropShadow>
+                </filter>
+              </defs>
+            </svg>
+            </div>
+            <div class="pl-ledger" aria-hidden="true">
+              <div class="pl-ledger__head"><i></i>events-judge.jsonl</div>
+              <ol data-log></ol>
+            </div>
+          </div>
+          <div class="pl-stage__foot">
+            <div class="pl-timeline" data-timeline><span class="pl-playhead" data-playhead style="left:0"></span></div>
+            <div class="pl-legend">
+              <span><i></i>{{ "信件" if zh else "letter" }}</span>
+              <span><i class="l-ok"></i>{{ "通过" if zh else "clean" }}</span>
+              <span><i class="l-fix"></i>{{ "打回" if zh else "needs fix" }}</span>
+            </div>
+          </div>
+          <div class="pl-result" data-end></div>
+        </div>
+        <p class="pl-caption">{{ "2026-12-02 的一次运行：模型 deepseek-v4.1-flash，单机。按账本顺序回放，等待时间做了压缩；每个点是一封信。调度程序的开源版在" if zh else "A run from 2026-12-02: model deepseek-v4.1-flash, one machine. Letters are replayed in log order with the waits shortened; each dot is one letter. The coordinator is open source in the " }}<a class="pl-link" href="design/write-review-team/">{{ "写审团队示例" if zh else "the write-review team example" }}</a>{{ "里，模型可以换成任何 Codex 能连上的。" if zh else ", and takes any model Codex can reach." }}</p>
+      </div>
+    </section>
+
+    <!-- use cases -->
+    <section class="pl-sec">
+      <div class="pl-wrap">
+        <div class="pl-head pl-reveal">
+          <div>
+            <p class="pl-label">{{ "用例" if zh else "Use cases" }}</p>
+            <h2 class="pl-h2">{{ "能用来做什么" if zh else "What people build with it" }}</h2>
+          </div>
+          <p>{{ "每个 agent 有自己的信箱。谁做什么由你和你的代码决定，Pulsing 只管把信送到、把状态记对。" if zh else "Every agent gets its own mailbox. You and your code decide who does what; Pulsing delivers the letters and keeps their state straight." }}</p>
+        </div>
+        <div class="pl-cards pl-stagger">
+          <a class="pl-card" href="design/agent-mailboxes/">
+            <div class="pl-sig" data-scene="team" style="--hue: #8b84ff; --hue-soft: rgba(139, 132, 255, .30)">
+              <div class="pl-sig__bar"><i></i><span data-say>{{ "补丁" if zh else "patch" }}</span><b>{{ "示意" if zh else "schematic" }}</b></div>
+            </div>
+            <div class="pl-card__body">
+              <h3>{{ "写审团队" if zh else "Write-review teams" }}</h3>
+              <p>{{ "writer 出补丁，每项审查清单配一位审查员，调度方收齐结论，再决定打回还是收尾。" if zh else "A writer drafts the change and one reviewer per checklist item checks it. A coordinator collects the verdicts and decides: send it back, or wrap up." }}</p>
+              <span class="more">{{ "信箱协作原型" if zh else "Mailbox prototype" }} →</span>
+            </div>
+          </a>
+          <a class="pl-card" href="design/agent-launcher/">
+            <div class="pl-sig" data-scene="mail" style="--hue: #4fd0e4; --hue-soft: rgba(79, 208, 228, .26)">
+              <div class="pl-sig__bar"><i></i><span data-say>mail_send</span><b>{{ "示意" if zh else "schematic" }}</b></div>
+            </div>
+            <div class="pl-card__body">
+              <h3>{{ "给编码 agent 装上信箱" if zh else "A mailbox for your coding agents" }}</h3>
+              <p>{{ "每个 Codex 伴生一个 Pulsing 进程，它和它的子 agent 各有信箱，MCP 工具自动注入。" if zh else "Each Codex gets a companion Pulsing process. It and its subagents get mailboxes, and the MCP tools are injected for you." }}</p>
+              <span class="more">{{ "伴生启动器" if zh else "Companion launcher" }} →</span>
+            </div>
+          </a>
+          <a class="pl-card" href="quickstart/agent/">
+            <div class="pl-sig" data-scene="cluster" style="--hue: #e9c46a; --hue-soft: rgba(233, 196, 106, .24)">
+              <div class="pl-sig__bar"><i></i><span data-say>{{ "加入 · 种子地址" if zh else "join · seed" }}</span><b>{{ "示意" if zh else "schematic" }}</b></div>
+            </div>
+            <div class="pl-card__body">
+              <h3>{{ "跨机器的 agent" if zh else "Agents across machines" }}</h3>
+              <p>{{ "AutoGen、LangGraph 或原生的 @agent 装饰器，同一套写法从单进程扩到集群。" if zh else "AutoGen, LangGraph or the native @agent decorator: the same code from one process to a cluster." }}</p>
+              <span class="more">{{ "分布式 agent" if zh else "Distributed agents" }} →</span>
+            </div>
+          </a>
+          <a class="pl-card" href="quickstart/migrate_from_ray/">
+            <div class="pl-sig" data-scene="ray" style="--hue: #f28ab2; --hue-soft: rgba(242, 138, 178, .24)">
+              <div class="pl-sig__bar"><i></i><span data-say>{{ "经过对象存储" if zh else "via object store" }}</span><b>{{ "示意" if zh else "schematic" }}</b></div>
+            </div>
+            <div class="pl-card__body">
+              <h3>{{ "和 Ray 搭配" if zh else "Alongside Ray" }}</h3>
+              <p>{{ "Ray 管调度和资源，Pulsing 管通信：流式、actor 发现、不经过对象存储的直接调用。" if zh else "Ray handles scheduling and resources; Pulsing handles communication: streaming, actor discovery, direct calls that skip the object store." }}</p>
+              <span class="more">Ray + Pulsing →</span>
+            </div>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <!-- how a letter moves -->
+    <section class="pl-sec">
+      <div class="pl-wrap">
+        <div class="pl-head pl-reveal">
+          <div>
+            <p class="pl-label">{{ "协议" if zh else "Protocol" }}</p>
+            <h2 class="pl-h2">{{ "一封信是怎么走的" if zh else "How a letter moves" }}</h2>
+          </div>
+          <p>{{ "信箱是一个 actor。投递、读取、领取、完成都在它里面按顺序执行，所以状态不会打架。" if zh else "A mailbox is an actor. Delivery, reading, claiming and finishing all run inside it, one at a time, so the state cannot disagree with itself." }}</p>
+        </div>
+        <div class="pl-flow pl-reveal">
+          <div class="pl-panel">
+            <svg class="pl-life" data-life viewBox="0 0 560 200" role="img" aria-label="{{ '信件的状态：unread 读后变 read，领取后变 processing，完成后是 completed 或 failed。unread 也可以直接领取；租约过期后可以被别人接手。' if zh else 'The states of a letter: unread becomes read when it is read and processing when it is claimed, then completed or failed. unread can be claimed directly, and an expired lease lets someone else take over.' }}"></svg>
+            <div class="pl-tools" aria-hidden="true">
+              <code data-tool="mail_send">mail_send</code><code>mail_list</code><code data-tool="mail_read">mail_read</code><code data-tool="mail_claim">mail_claim</code><code data-tool="mail_finish">mail_finish</code><code>mail_status</code><code>mail_reply</code>
+            </div>
+            <p class="pl-caption">{{ "第二封信直接从 unread 领取；租约过期后被别人接手，最后仍然记为 failed。审查员和 worker 通过这七个 MCP 工具收发信，不需要改自己的模型。" if zh else "The second letter is claimed straight from unread. Its lease runs out, another worker takes it over, and it still ends as failed. Reviewers and workers use these seven MCP tools to send and read mail; no model changes needed." }}</p>
+          </div>
+          <div class="pl-rules">
+            <div class="pl-rule"><b>{{ "重发不会变成两封" if zh else "A retry stays one letter" }}</b><p>{{ "每封信带一个幂等键。同一个键、同样的内容重发，返回原来那封；内容不一样就拒绝。" if zh else "Every letter carries an idempotency key. The same key with the same content returns the original letter; different content is rejected." }}</p></div>
+            <div class="pl-rule"><b>{{ "领取要令牌，令牌有租约" if zh else "A claim is a token, and the token expires" }}</b><p>{{ "领取任务时拿到令牌和租约。租约过期后任务可以被别人接手，旧令牌不能再覆盖新的结果。" if zh else "Claiming a task returns a token and a lease. When the lease runs out someone else can take over, and the old token can no longer overwrite the result." }}</p></div>
+            <div class="pl-rule"><b>{{ "回信接着原来的线程" if zh else "Replies stay on the thread" }}</b><p>{{ "回复带着原信的编号和线程号，后面的讨论能接上，不用人来回搬运上下文。" if zh else "A reply keeps the thread and the id of the letter it answers, so the discussion continues without anyone carrying context between sessions." }}</p></div>
+            <div class="pl-rule"><b>{{ "读信不代表接下任务" if zh else "Reading is not taking the task" }}</b><p>{{ "读信只把 unread 标成 read。动手前要先领取，做完要凭令牌完成。" if zh else "Reading only marks a letter read. Work starts with a claim and ends with a finish backed by the token." }}</p></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- evidence -->
+    <section class="pl-sec">
+      <div class="pl-wrap">
+        <div class="pl-head pl-reveal">
+          <div>
+            <p class="pl-label">{{ "实测" if zh else "Measured" }}</p>
+            <h2 class="pl-h2">{{ "真实运行，数字都带口径" if zh else "Real runs, with what the numbers mean" }}</h2>
+          </div>
+          <p>{{ "这些是一次一次的运行，不是成功率。原始事件都能回放，回放不调用任何模型。" if zh else "Single runs, not success rates. Both event logs replay offline, with no model calls." }}</p>
+        </div>
+        <div class="pl-two pl-stagger">
+          <div class="pl-panel">
+            <h3>{{ "写审团队：首屏那一段" if zh else "The write-review team behind the replay" }}</h3>
+            <p class="sub">{{ "调度方是一段程序，不是模型。代码按事件和超时把活往前推：派活、群发、收齐、打回、收尾。" if zh else "The coordinator is a program, not a model. Code moves the work forward on events and timeouts: dispatch, fan out, collect, send back, wrap up." }}</p>
+            <div class="pl-bars" role="img" aria-label="{{ '每轮八位审查员的结论：第一轮 4 个打回、4 个通过；第二轮 1 个打回、7 个通过；第三轮 8 个全部通过。' if zh else 'The verdicts of the eight reviewers in each round: four needs fix and four clean in round 1, one and seven in round 2, all eight clean in round 3.' }}">
+              <div class="pl-bars__head"><span>{{ "每轮的审查结论" if zh else "Reviewer verdicts, round by round" }}</span><span><i class="fix"></i>{{ "打回" if zh else "needs fix" }}<i class="ok"></i>{{ "通过" if zh else "clean" }}</span></div>
+              <div class="pl-bar"><span>R1</span><div class="pl-bar__track"><i class="fix" style="--fix: 50%; --d: 0"></i><i class="ok" style="--d: 520"></i></div><b>4 · 4</b></div>
+              <div class="pl-bar"><span>R2</span><div class="pl-bar__track"><i class="fix" style="--fix: 12.5%; --d: 160"></i><i class="ok" style="--d: 680"></i></div><b>1 · 7</b></div>
+              <div class="pl-bar"><span>R3</span><div class="pl-bar__track"><i class="fix" style="--fix: 0%; --d: 320"></i><i class="ok" style="--d: 840"></i></div><b>0 · 8</b></div>
+            </div>
+            <dl class="pl-facts">
+              <div><dt>{{ "团队" if zh else "Team" }}</dt><dd><span class="num">9</span> {{ "个 worker：1 个 writer，8 个审查员" if zh else "workers: one writer, eight reviewers" }}</dd></div>
+              <div><dt>{{ "轮次" if zh else "Rounds" }}</dt><dd><span class="num">3</span> {{ "轮。第 1 轮 4 位审查员要求修改，第 2 轮 1 位，第 3 轮没有" if zh else "rounds. Four reviewers asked for changes in round 1, one in round 2, none in round 3" }}</dd></div>
+              <div><dt>{{ "信件" if zh else "Letters" }}</dt><dd><span class="num">76</span> {{ "封，最慢一封投递 3 ms" if zh else "letters; the slowest took 3 ms to deliver" }}</dd></div>
+              <div><dt>{{ "封存评测" if zh else "Sealed tests" }}</dt><dd>{{ "隐藏测试通过；抽查 10 个原有测试，0 个被弄坏" if zh else "the hidden test passed; 10 existing tests sampled, none broken" }}</dd></div>
+              <div><dt>{{ "账本审计" if zh else "Log audit" }}</dt><dd><span class="num">30</span> {{ "项通过，1 项未过（缺一张示意图文件）" if zh else "checks passed; one did not (a diagram file was missing)" }}</dd></div>
+              <div><dt>{{ "设置" if zh else "Setup" }}</dt><dd>{{ "模型 deepseek-v4.1-flash；任务 pylint-5859；单机" if zh else "model deepseek-v4.1-flash; task pylint-5859; one machine" }}</dd></div>
+              <div><dt>{{ "开源版" if zh else "The open version" }}</dt><dd>{{ "在公开任务上跑了两次，都是 1 轮、8 项全 CLEAN，验收测试 7/7：256 秒和 387 秒" if zh else "run twice on the public task: clean in one round both times, acceptance tests 7/7, in 256 s and 387 s" }}</dd></div>
+            </dl>
+            <a class="more" href="#pl-replay">{{ "回放用的就是这份账本" if zh else "The replay above runs on this run's log" }} ↑</a>
+            <p class="pl-note">{{ "调度程序、审查清单和提示词：" if zh else "The coordinator, the checklist and the prompts: " }}<a class="pl-link" href="design/write-review-team/">{{ "写审团队" if zh else "write-review team" }}</a></p>
+          </div>
+          <div class="pl-panel">
+            <h3>{{ "20 个 agent 的费马协作议会" if zh else "A 20-agent council on Fermat's Last Theorem" }}</h3>
+            <p class="sub">{{ "报告在仓库里，下面是它自己的数字。" if zh else "The report is in this repository; these are its own numbers." }}</p>
+            <dl class="pl-facts">
+              <div><dt>{{ "团队" if zh else "Team" }}</dt><dd><span class="num">20</span> {{ "个 agent：2 个根 agent，18 个子 agent，同一台机器" if zh else "agents: two roots, eighteen subagents, one machine" }}</dd></div>
+              <div><dt>{{ "时长" if zh else "Time" }}</dt><dd>{{ "600 秒预算。名册到第 273 秒才冻结，计划是 45 秒" if zh else "a 600 s budget. The roster froze at 273 s, against a planned 45 s" }}</dd></div>
+              <div><dt>{{ "信件" if zh else "Letters" }}</dt><dd><span class="num">307</span> {{ "封，其中 124 封跨两个伴生实例" if zh else "letters, 124 of them across two companion instances" }}</dd></div>
+              <div><dt>{{ "工具调用" if zh else "Tool calls" }}</dt><dd><span class="num">1,465</span> {{ "次。工具错误、丢失响应、actor 拒绝都是 0" if zh else "calls. Tool errors, missing responses and actor refusals: all zero" }}</dd></div>
+              <div><dt>{{ "发信耗时" if zh else "Sending" }}</dt><dd>{{ "服务端处理 p50 3.644 ms，p95 4.966 ms" if zh else "server-side p50 3.644 ms, p95 4.966 ms" }}</dd></div>
+              <div><dt>{{ "结论" if zh else "Verdict" }}</dt><dd>{{ "没有通过方案的全部阶段验收" if zh else "it did not pass every acceptance stage of its own plan" }}</dd></div>
+            </dl>
+            <p class="pl-quote">{{ "邮箱投递不是主要瓶颈，agent 启动、收信等待和报告收尾更慢。" if zh else "Mailbox delivery was not the main bottleneck; agent startup, waiting for mail and wrapping up reports were slower." }}</p>
+            <a class="more" href="design/fermat-council-results/">{{ "读完整报告" if zh else "Read the full report" }} →</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- runtime -->
+    <section class="pl-sec">
+      <div class="pl-wrap">
+        <div class="pl-head pl-reveal">
+          <div>
+            <p class="pl-label">{{ "运行时" if zh else "Runtime" }}</p>
+            <h2 class="pl-h2">{{ "底下是一个 actor 运行时" if zh else "Underneath: an actor runtime" }}</h2>
+          </div>
+          <p>{{ "Rust 写的核心，Python 的接口。一个类加上 @remote，就是能在集群里按名字找到的 actor。" if zh else "A Rust core with a Python interface. Add @remote to a class and it is an actor the cluster can find by name." }}</p>
+        </div>
+        <div class="pl-runtime pl-stagger">
+          <div class="pl-window">
+            <div class="pl-window__bar"><i></i><i></i><i></i><span>counter.py</span><b>Python</b></div>
+<pre class="pl-code" data-code><code><span class="ln" data-l="1"><span class="kw">import</span> asyncio</span>
+<span class="ln" data-l="2"><span class="kw">import</span> pulsing <span class="kw">as</span> pul</span>
+<span class="ln" data-l="3"></span>
+<span class="ln" data-l="4"></span>
+<span class="ln" data-l="5"><span class="dn">@pul.remote</span></span>
+<span class="ln" data-l="6"><span class="kw">class</span> Counter:</span>
+<span class="ln" data-l="7">    <span class="kw">def</span> __init__(self, value=<span class="nu">0</span>):</span>
+<span class="ln" data-l="8">        self.value = value</span>
+<span class="ln" data-l="9"></span>
+<span class="ln" data-l="10">    <span class="kw">def</span> inc(self):</span>
+<span class="ln" data-l="11">        self.value += <span class="nu">1</span></span>
+<span class="ln" data-l="12">        <span class="kw">return</span> self.value</span>
+<span class="ln" data-l="13"></span>
+<span class="ln" data-l="14"></span>
+<span class="ln" data-l="15"><span class="kw">async def</span> main():</span>
+<span class="ln" data-l="16">    <span class="kw">await</span> pul.init()</span>
+<span class="ln" data-l="17">    <span class="kw">try</span>:</span>
+<span class="ln" data-l="18">        counter = <span class="kw">await</span> Counter.spawn(value=<span class="nu">0</span>, name=<span class="st">"counter"</span>)</span>
+<span class="ln" data-l="19">        print(<span class="kw">await</span> counter.inc())  <span class="cm"># 1</span></span>
+<span class="ln" data-l="20">        print(<span class="kw">await</span> counter.inc())  <span class="cm"># 2</span></span>
+<span class="ln" data-l="21">    <span class="kw">finally</span>:</span>
+<span class="ln" data-l="22">        <span class="kw">await</span> pul.shutdown()</span>
+<span class="ln" data-l="23"></span>
+<span class="ln" data-l="24"></span>
+<span class="ln" data-l="25">asyncio.run(main())</span></code></pre>
+          </div>
+          <div class="pl-tiles">
+            <div class="pl-tile" data-lines="1 2"><div><h3>{{ "零外部依赖" if zh else "Zero external dependencies" }}</h3><p>{{ "纯 Rust + Tokio。不装 Redis、etcd、NATS 或 Consul，一个 pip 包就是全部。" if zh else "Pure Rust and Tokio. No Redis, etcd, NATS or Consul; one pip package is all of it." }}</p></div><code>pip install pulsing</code></div>
+            <div class="pl-tile" data-lines="16"><div><h3>{{ "内置发现" if zh else "Built-in discovery" }}</h3><p>{{ "SWIM/Gossip 自动发现节点、检测故障。加一台机器，只要给它一个种子地址。" if zh else "SWIM and gossip find nodes and detect failures. To add a machine, give it one seed address." }}</p></div><code>pul.init(addr=…, seeds=[…])</code></div>
+            <div class="pl-tile" data-lines="19 20"><div><h3>{{ "位置透明" if zh else "Location transparency" }}</h3><p>{{ "本地和远程都是 await actor.method()。命名 actor 用 resolve 按名字找到。" if zh else "Local or remote, it is await actor.method(). Named actors are found by name with resolve." }}</p></div><code>await Actor.resolve("name")</code></div>
+            <div class="pl-tile" data-lines="18"><div><h3>{{ "流式与重启策略" if zh else "Streaming and restarts" }}</h3><p>{{ "流式响应带背压。actor 级别的重启和退避可以配置，但还不是监督树。" if zh else "Streaming responses with backpressure. Per-actor restarts and backoff are configurable; there is no supervision tree yet." }}</p></div><code>spawn(…, restart_policy=…)</code></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- limits -->
+    <section class="pl-sec">
+      <div class="pl-wrap">
+        <div class="pl-head pl-reveal">
+          <div>
+            <p class="pl-label">{{ "边界" if zh else "Limits" }}</p>
+            <h2 class="pl-h2">{{ "先说清楚边界" if zh else "What it does not do yet" }}</h2>
+          </div>
+          <p>{{ "这些是当前版本的真实情况，写在这里省得你踩坑。" if zh else "This is the honest state of the current version, so you do not find out the hard way." }}</p>
+        </div>
+        <div class="pl-limits pl-stagger">
+          <div class="pl-limit"><b>{{ "信箱只在内存里" if zh else "Mailboxes live in memory" }}</b>{{ "进程一重启，信、状态、租约和幂等键都没了。事件日志只能用来离线回放，不能用来恢复。" if zh else "When the process restarts, the letters, state, leases and idempotency keys are gone. The event log is for offline replay, not recovery." }}</div>
+          <div class="pl-limit"><b>{{ "没有跨机器复制和高可用" if zh else "No cross-machine replication or HA" }}</b>{{ "一台机器停了，上面的信箱一起停。" if zh else "When a machine stops, the mailboxes on it stop with it." }}</div>
+          <div class="pl-limit"><b>{{ "只适合可信的本机或私有集群" if zh else "Trusted machines and private clusters only" }}</b>{{ "MCP 的身份绑定是防误用，不是认证。不要把端口暴露到公网，不要用信件传递密钥。" if zh else "The MCP identity binding prevents mistakes; it is not authentication. Keep the ports off the public internet and never put secrets in a letter." }}</div>
+          <div class="pl-limit"><b>{{ "不承诺副作用恰好一次" if zh else "No exactly-once for side effects" }}</b>{{ "agent 在执行工具后崩溃，接手的一方要先核对已经发生的副作用，再继续。" if zh else "If an agent crashes after running a tool, whoever takes over must check what already happened before going on." }}</div>
+        </div>
+        <p class="pl-note">{{ "持久化在" if zh else "Persistence is on the " }}<a class="pl-link" href="{{ repo }}/blob/main/ROADMAP.md" target="_blank" rel="noopener">{{ "路线图" if zh else "roadmap" }}</a>{{ "的中期计划里。" if zh else "." }}</p>
+      </div>
+    </section>
+
+    <!-- quickstart -->
+    <section class="pl-sec" id="quickstart">
+      <div class="pl-wrap">
+        <div class="pl-side pl-reveal">
+          <div class="pl-side__head">
+            <p class="pl-label">{{ "上手" if zh else "Get started" }}</p>
+            <h2 class="pl-h2">{{ "三步跑起来" if zh else "Three steps to running code" }}</h2>
+            <p class="pl-side__intro">{{ "都不需要模型，也不需要集群。第三步里的信箱协作示例用的是仓库自带的确定性角色函数。" if zh else "None of these needs a model or a cluster. The mailbox example in step three uses the deterministic role functions shipped in the repository." }}</p>
+          </div>
+        <div class="pl-steps3">
+          <div class="pl-step">
+            <div class="pl-step__n">1</div>
+            <div>
+              <h3>{{ "安装" if zh else "Install" }}</h3>
+<pre class="pl-code"><code>pip install pulsing</code></pre>
+            </div>
+          </div>
+          <div class="pl-step">
+            <div class="pl-step__n">2</div>
+            <div>
+              <h3>{{ "从另一个进程调用它" if zh else "Call it from another process" }}</h3>
+              <p>{{ "把上面那段代码结尾的 pul.shutdown() 换成一段等待，让节点活着。第二个进程用种子地址加入集群，按名字找到住在第一个进程里的同一个 actor。" if zh else "Replace the pul.shutdown() at the end of the code above with a wait, so the node stays up. A second process joins through the seed address and finds the same actor, which lives in the first process, by name." }}</p>
+<pre class="pl-code"><code><span class="cm"># {{ "终端 1：起一个节点，先别退出" if zh else "terminal 1: start a node and keep it alive" }}</span>
+<span class="kw">await</span> pul.init(addr=<span class="st">"127.0.0.1:18111"</span>)
+counter = <span class="kw">await</span> Counter.spawn(value=<span class="nu">0</span>, name=<span class="st">"counter"</span>)
+print(<span class="kw">await</span> counter.inc())  <span class="cm"># 1</span>
+
+<span class="cm"># {{ "终端 2：用种子地址加入，找到同一个 actor" if zh else "terminal 2: join through the seed, find the same actor" }}</span>
+<span class="kw">await</span> pul.init(addr=<span class="st">"127.0.0.1:18112"</span>, seeds=[<span class="st">"127.0.0.1:18111"</span>])
+counter = <span class="kw">await</span> Counter.resolve(<span class="st">"counter"</span>)
+print(<span class="kw">await</span> counter.inc())  <span class="cm"># 2</span></code></pre>
+              <a class="pl-link" href="quickstart/">{{ "快速开始" if zh else "Quick start" }} →</a>
+            </div>
+          </div>
+          <div class="pl-step">
+            <div class="pl-step__n">3</div>
+            <div>
+              <h3>{{ "给编码 agent 装信箱" if zh else "Give coding agents mailboxes" }}</h3>
+              <p>{{ "每个 Codex 伴生一个 Pulsing 进程，它的 agent 和子 agent 各有信箱。多台机器时指定同一个种子地址。" if zh else "Each Codex gets a companion Pulsing process, with mailboxes for its agents and subagents. On several machines, point them at the same seed." }}</p>
+<pre class="pl-code"><code>pip install <span class="st">'pulsing[mailbox]'</span>
+pulsing -- codex
+<span class="cm"># {{ "第一台机器" if zh else "first machine" }}</span>
+SEED=10.0.0.10:8100 pulsing -- codex
+<span class="cm"># {{ "另一台机器" if zh else "another machine" }}</span>
+SEED=10.0.0.10:8100 pulsing -- codex</code></pre>
+              <a class="pl-link" href="design/agent-launcher/">{{ "伴生启动器" if zh else "Companion launcher" }} →</a>
+            </div>
+          </div>
+        </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- faq -->
+    <section class="pl-sec">
+      <div class="pl-wrap">
+        <div class="pl-side pl-reveal">
+          <div class="pl-side__head">
+            <p class="pl-label">{{ "问答" if zh else "Questions" }}</p>
+            <h2 class="pl-h2">{{ "常见问题" if zh else "Questions people ask" }}</h2>
+            <p class="pl-note"><a href="faq/">{{ "更多问题" if zh else "More questions" }} →</a></p>
+          </div>
+        <div class="pl-faq">
+          <details open>
+            <summary>{{ "Pulsing 是什么？" if zh else "What is Pulsing?" }}</summary>
+            <p>{{ "一个用 Rust 构建、为 Python 设计的分布式 actor 运行时。流式优先，零依赖，内置发现，不需要 Redis、etcd 或 YAML 就能跨机器连接 agent 和服务。" if zh else "A distributed actor runtime built in Rust and designed for Python. Streaming first, zero dependencies, built-in discovery: it connects agents and services across machines without Redis, etcd or YAML." }}</p>
+          </details>
+          <details>
+            <summary>{{ "Pulsing 和 Ray 是什么关系？" if zh else "How does it relate to Ray?" }}</summary>
+            <p>{{ "两者互补。Ray 擅长分布式调度和资源管理；Pulsing 提供流式、跨节点的 actor 发现和不经过对象存储的 actor 间直接调用。可以用 pul.mount() 把 Ray actor 接进 Pulsing 网络。" if zh else "They complement each other. Ray is good at distributed scheduling and resource management; Pulsing adds streaming, cross-node actor discovery and direct actor-to-actor calls that skip the object store. pul.mount() connects a Ray actor to the Pulsing network." }}</p>
+          </details>
+          <details>
+            <summary>{{ "信箱协作是正式产品吗？" if zh else "Is the mailbox layer a finished product?" }}</summary>
+            <p>{{ "不是，它是可信本机或私有集群里的原型。信箱只在内存里，没有重启恢复、跨机器复制和高可用，也没有身份认证。上面“先说清楚边界”一节列了全部限制。" if zh else "No. It is a prototype for trusted machines and private clusters. Mailboxes are in memory only, with no recovery after restart, no cross-machine replication or HA, and no authentication. The limits section above lists all of it." }}</p>
+          </details>
+        </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- closing -->
+    <section class="pl-sec pl-cta-sec">
+      <canvas class="pl-field" data-field aria-hidden="true"></canvas>
+      <div class="pl-wrap">
+        <h2 class="pl-h1">{{ "把一群 agent 当一个团队来跑" if zh else "Run agents as a team." }}</h2>
+        <p class="pl-sub">{{ "一个 pip 包，不需要集群，也不需要模型，就能跑通第一个 actor。" if zh else "One pip package. No cluster and no model needed to run your first actor." }}</p>
+        <div class="pl-cta">
+          <a class="pl-btn pl-btn--primary" href="#quickstart">{{ "三分钟上手" if zh else "Get started" }}</a>
+          <a class="pl-btn" href="{{ repo }}" target="_blank" rel="noopener">GitHub ↗</a>
+        </div>
+        <div class="pl-links">
+          <a href="{{ repo }}/issues" target="_blank" rel="noopener">{{ "问题反馈" if zh else "Issues" }}</a>
+          <a href="{{ repo }}/discussions" target="_blank" rel="noopener">{{ "讨论区" if zh else "Discussions" }}</a>
+          <a href="{{ repo }}/blob/main/ROADMAP.md" target="_blank" rel="noopener">{{ "路线图" if zh else "Roadmap" }}</a>
+          <a href="{{ repo }}/blob/main/CHANGELOG.md" target="_blank" rel="noopener">{{ "更新日志" if zh else "Changelog" }}</a>
+        </div>
+      </div>
+    </section>
+
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+      var D = {"task":"pylint-dev__pylint-5859","run":"d4_team_director","writer":"writer","reviewers":["review_api","review_deps","review_edge","review_logic","review_regression","review_relevance","review_scope","review_tests"],"steps":[{"t":3.0,"op":"team","n":9},{"t":3.0,"op":"mail","from":"judge","to":"writer","bytes":924,"ms":1},{"t":119.3,"op":"inbound","from":"writer","to":"judge","bytes":663,"v":"patch"},{"t":119.3,"op":"mail","from":"judge","to":"review_relevance","bytes":701,"ms":0},{"t":119.3,"op":"mail","from":"judge","to":"review_tests","bytes":701,"ms":0},{"t":119.3,"op":"mail","from":"judge","to":"review_scope","bytes":701,"ms":1},{"t":119.3,"op":"mail","from":"judge","to":"review_logic","bytes":701,"ms":3},{"t":119.3,"op":"mail","from":"judge","to":"review_edge","bytes":701,"ms":1},{"t":119.3,"op":"mail","from":"judge","to":"review_api","bytes":701,"ms":0},{"t":119.3,"op":"mail","from":"judge","to":"review_deps","bytes":701,"ms":0},{"t":119.3,"op":"mail","from":"judge","to":"review_regression","bytes":701,"ms":1},{"t":119.3,"op":"fanout","round":1,"sha":"23e37225923106ca"},{"t":121.6,"op":"inbound","from":"review_scope","to":"judge","bytes":5,"v":"CLEAN"},{"t":121.8,"op":"inbound","from":"review_scope","to":"judge","bytes":5,"v":"CLEAN"},{"t":122.2,"op":"inbound","from":"review_deps","to":"judge","bytes":5,"v":"CLEAN"},{"t":122.5,"op":"inbound","from":"review_tests","to":"judge","bytes":106,"v":"CLEAN"},{"t":145.1,"op":"inbound","from":"review_logic","to":"judge","bytes":185,"v":"NEEDS_FIX"},{"t":145.9,"op":"inbound","from":"review_logic","to":"judge","bytes":126,"v":"NEEDS_FIX"},{"t":161.8,"op":"inbound","from":"review_api","to":"judge","bytes":5,"v":"CLEAN"},{"t":164.9,"op":"inbound","from":"review_regression","to":"judge","bytes":695,"v":"NEEDS_FIX"},{"t":166.8,"op":"inbound","from":"review_api","to":"judge","bytes":5,"v":"CLEAN"},{"t":184.0,"op":"inbound","from":"review_relevance","to":"judge","bytes":534,"v":"NEEDS_FIX"},{"t":191.2,"op":"inbound","from":"review_edge","to":"judge","bytes":315,"v":"NEEDS_FIX"},{"t":192.0,"op":"inbound","from":"review_edge","to":"judge","bytes":256,"v":"NEEDS_FIX"},{"t":197.7,"op":"sendback","round":1},{"t":197.7,"op":"mail","from":"judge","to":"writer","bytes":2041,"ms":1},{"t":210.9,"op":"inbound","from":"writer","to":"judge","bytes":659,"v":"patch"},{"t":210.9,"op":"mail","from":"judge","to":"review_relevance","bytes":697,"ms":0},{"t":210.9,"op":"mail","from":"judge","to":"review_tests","bytes":697,"ms":0},{"t":210.9,"op":"mail","from":"judge","to":"review_scope","bytes":697,"ms":1},{"t":210.9,"op":"mail","from":"judge","to":"review_logic","bytes":697,"ms":1},{"t":210.9,"op":"mail","from":"judge","to":"review_edge","bytes":697,"ms":1},{"t":210.9,"op":"mail","from":"judge","to":"review_api","bytes":697,"ms":1},{"t":210.9,"op":"mail","from":"judge","to":"review_deps","bytes":697,"ms":2},{"t":210.9,"op":"mail","from":"judge","to":"review_regression","bytes":697,"ms":0},{"t":210.9,"op":"fanout","round":2,"sha":"e4841e338fe5860b"},{"t":213.0,"op":"inbound","from":"review_deps","to":"judge","bytes":177,"v":"NEEDS_FIX"},{"t":213.1,"op":"inbound","from":"review_scope","to":"judge","bytes":5,"v":"CLEAN"},{"t":213.2,"op":"inbound","from":"review_tests","to":"judge","bytes":117,"v":"CLEAN"},{"t":213.3,"op":"inbound","from":"review_scope","to":"judge","bytes":5,"v":"CLEAN"},{"t":213.6,"op":"inbound","from":"review_tests","to":"judge","bytes":59,"v":"CLEAN"},{"t":219.5,"op":"inbound","from":"review_logic","to":"judge","bytes":5,"v":"CLEAN"},{"t":220.0,"op":"inbound","from":"review_logic","to":"judge","bytes":63,"v":"CLEAN"},{"t":223.8,"op":"inbound","from":"review_relevance","to":"judge","bytes":5,"v":"CLEAN"},{"t":227.7,"op":"inbound","from":"review_edge","to":"judge","bytes":5,"v":"CLEAN"},{"t":228.5,"op":"inbound","from":"review_edge","to":"judge","bytes":262,"v":"CLEAN"},{"t":230.4,"op":"inbound","from":"review_api","to":"judge","bytes":5,"v":"CLEAN"},{"t":234.9,"op":"inbound","from":"review_api","to":"judge","bytes":5,"v":"CLEAN"},{"t":276.7,"op":"inbound","from":"review_regression","to":"judge","bytes":5,"v":"CLEAN"},{"t":281.7,"op":"sendback","round":2},{"t":281.7,"op":"mail","from":"judge","to":"writer","bytes":878,"ms":1},{"t":287.3,"op":"inbound","from":"writer","to":"judge","bytes":659,"v":"patch"},{"t":287.4,"op":"mail","from":"judge","to":"review_relevance","bytes":697,"ms":1},{"t":287.4,"op":"mail","from":"judge","to":"review_tests","bytes":697,"ms":0},{"t":287.4,"op":"mail","from":"judge","to":"review_scope","bytes":697,"ms":1},{"t":287.4,"op":"mail","from":"judge","to":"review_logic","bytes":697,"ms":1},{"t":287.4,"op":"mail","from":"judge","to":"review_edge","bytes":697,"ms":1},{"t":287.4,"op":"mail","from":"judge","to":"review_api","bytes":697,"ms":0},{"t":287.4,"op":"mail","from":"judge","to":"review_deps","bytes":697,"ms":1},{"t":287.4,"op":"mail","from":"judge","to":"review_regression","bytes":697,"ms":0},{"t":287.4,"op":"fanout","round":3,"sha":"e4841e338fe5860b"},{"t":288.4,"op":"inbound","from":"review_logic","to":"judge","bytes":5,"v":"CLEAN"},{"t":288.4,"op":"inbound","from":"review_edge","to":"judge","bytes":5,"v":"CLEAN"},{"t":288.4,"op":"inbound","from":"review_deps","to":"judge","bytes":5,"v":"CLEAN"},{"t":288.9,"op":"inbound","from":"review_scope","to":"judge","bytes":5,"v":"CLEAN"},{"t":288.9,"op":"inbound","from":"review_logic","to":"judge","bytes":57,"v":"CLEAN"},{"t":289.1,"op":"inbound","from":"review_scope","to":"judge","bytes":5,"v":"CLEAN"},{"t":289.1,"op":"inbound","from":"review_edge","to":"judge","bytes":243,"v":"CLEAN"},{"t":290.0,"op":"inbound","from":"review_tests","to":"judge","bytes":112,"v":"CLEAN"},{"t":290.4,"op":"inbound","from":"review_tests","to":"judge","bytes":58,"v":"CLEAN"},{"t":290.6,"op":"inbound","from":"review_relevance","to":"judge","bytes":5,"v":"CLEAN"},{"t":292.5,"op":"inbound","from":"review_regression","to":"judge","bytes":5,"v":"CLEAN"},{"t":299.0,"op":"inbound","from":"review_api","to":"judge","bytes":5,"v":"CLEAN"},{"t":304.0,"op":"mail","from":"judge","to":"writer","bytes":8,"ms":2},{"t":304.4,"op":"mail","from":"judge","to":"review_relevance","bytes":8,"ms":0},{"t":304.8,"op":"mail","from":"judge","to":"review_tests","bytes":8,"ms":0},{"t":305.3,"op":"mail","from":"judge","to":"review_scope","bytes":8,"ms":0},{"t":305.7,"op":"mail","from":"judge","to":"review_logic","bytes":8,"ms":1},{"t":306.1,"op":"mail","from":"judge","to":"review_edge","bytes":8,"ms":0},{"t":306.5,"op":"mail","from":"judge","to":"review_api","bytes":8,"ms":0},{"t":306.9,"op":"mail","from":"judge","to":"review_deps","bytes":8,"ms":0},{"t":307.3,"op":"mail","from":"judge","to":"review_regression","bytes":8,"ms":0},{"t":308.7,"op":"end","rounds":3}],"rounds":[{"round":1,"sha":"23e37225923106ca","fix":4,"clean":4},{"round":2,"sha":"e4841e338fe5860b","fix":1,"clean":7},{"round":3,"sha":"e4841e338fe5860b","fix":0,"clean":8}],"letters":76,"mails":36,"replies":40,"span":308.7,"max_ms":3,"f2p_pass":true,"f2p_n":1,"p2p_n":10,"p2p_fail":0,"audit_pass":30,"audit_fail":1};
+      var I = {{ i18n | tojson }};
+      var root = document.getElementById("pl-replay");
+      if (!root) { return; }
+      var NS = "http://www.w3.org/2000/svg";
+      var svg = root.querySelector("svg");
+      var log = root.querySelector("[data-log]");
+      var pills = root.querySelector("[data-rounds]");
+      var head = root.querySelector("[data-playhead]");
+      var timeline = root.querySelector("[data-timeline]");
+      var btn = root.querySelector("[data-play]");
+      var endBox = root.querySelector("[data-end]");
+      var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+      function fmt(s, o) {
+        return s.replace(/\{(\w+)\}/g, function (m, k) { return o && k in o ? o[k] : m; });
+      }
+      function el(tag, attrs, parent) {
+        var n = document.createElementNS(NS, tag);
+        for (var k in attrs) { if (Object.prototype.hasOwnProperty.call(attrs, k)) { n.setAttribute(k, attrs[k]); } }
+        (parent || svg).appendChild(n);
+        return n;
+      }
+      function name(id) { return id === "judge" ? I.hub : id; }
+      /* the log column is narrow: reviewers appear without their common prefix */
+      function short(id) { return id === "judge" ? I.hub : id.replace(/^review_/, ""); }
+
+      /* the coordinator sits in the middle, the writer on the left, the reviewers in a column */
+      var nodes = {};
+      function addNode(id, cx, cy, w, h, opts) {
+        opts = opts || {};
+        var g = el("g", { "class": "pl-node", filter: "url(#pl-sh)" });
+        el("rect", { x: cx - w / 2, y: cy - h / 2, width: w, height: h, rx: 12 }, g);
+        var t = el("text", { x: opts.left ? cx - w / 2 + 16 : cx, y: opts.top ? cy - 8 : cy + 0.5, "text-anchor": opts.left ? "start" : "middle" }, g);
+        t.textContent = name(id);
+        var st = null;
+        if (opts.status) { st = el("text", { x: cx + w / 2 - 16, y: cy + 0.5, "text-anchor": "end", "class": "st" }, g); }
+        if (opts.top) { var s = el("text", { x: cx, y: cy + 12, "text-anchor": "middle", "class": "sub" }, g); s.textContent = I.hub_sub; }
+        nodes[id] = { cx: cx, cy: cy, w: w, h: h, g: g, st: st };
+      }
+      addNode("writer", 84, 202, 112, 48);
+      addNode("judge", 282, 202, 152, 66, { top: true });
+      D.reviewers.forEach(function (r, i) { addNode(r, 594, 28 + i * 49.6, 226, 42, { left: true, status: true }); });
+
+      /* one path per pair of nodes, drawn from the first id to the second */
+      var edges = {};
+      function addEdge(a, b) {
+        var A = nodes[a], B = nodes[b];
+        var sx = A.cx + A.w / 2, sy = A.cy, tx = B.cx - B.w / 2, ty = B.cy, mx = (sx + tx) / 2;
+        var p = el("path", { "class": "pl-edge", d: "M" + sx + " " + sy + " C" + mx + " " + sy + " " + mx + " " + ty + " " + tx + " " + ty });
+        p.setAttribute("data-from", a);
+        edges[[a, b].sort().join("|")] = p;
+      }
+      addEdge("writer", "judge");
+      D.reviewers.forEach(function (r) { addEdge("judge", r); });
+
+      var halo = el("circle", { "class": "pl-halo", r: 10, cx: -40, cy: -40 });
+      var dot = el("circle", { "class": "pl-dot", r: 5, cx: -40, cy: -40 });
+      function park() { [halo, dot].forEach(function (c) { c.setAttribute("cx", -40); c.setAttribute("cy", -40); }); }
+      function place(x, y) { [halo, dot].forEach(function (c) { c.setAttribute("cx", x); c.setAttribute("cy", y); }); }
+      var hot = null;
+      function fly(a, b, cls) {
+        var p = edges[[a, b].sort().join("|")];
+        var len = p.getTotalLength();
+        var forward = p.getAttribute("data-from") === a;
+        var kind = cls ? "--" + cls : "";
+        halo.setAttribute("class", "pl-halo pl-halo" + kind);
+        dot.setAttribute("class", "pl-dot pl-dot" + kind);
+        if (reduced) {
+          var q = p.getPointAtLength(forward ? len : 0);
+          place(q.x, q.y);
+          return;
+        }
+        if (hot) { hot.classList.remove("is-hot"); }
+        p.classList.add("is-hot"); hot = p;
+        var t0 = null;
+        function frame(ts) {
+          if (t0 === null) { t0 = ts; }
+          var k = Math.min(1, (ts - t0) / 560);
+          k = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;     /* ease in and out */
+          var pt = p.getPointAtLength(len * (forward ? k : 1 - k));
+          place(pt.x, pt.y);
+          if (k < 1) { window.requestAnimationFrame(frame); } else { park(); }
+        }
+        window.requestAnimationFrame(frame);
+      }
+
+      function say(t, who, tag, cls) {
+        var li = document.createElement("li");
+        var a = document.createElement("span"), b = document.createElement("span"), c = document.createElement("span");
+        a.className = "t"; b.className = "w"; c.className = "tag" + (cls ? " tag--" + cls : "");
+        a.textContent = t.toFixed(1) + " s"; b.textContent = who; c.textContent = tag || "";
+        li.appendChild(a); li.appendChild(b); li.appendChild(c);
+        log.appendChild(li);
+        while (log.children.length > cap()) { log.removeChild(log.firstChild); }
+      }
+      /* as many lines as the log column is tall enough to show */
+      function cap() { return Math.max(4, Math.floor((log.clientHeight - 8) / 21.6)); }
+      function verdictClass(v) { return v === "NEEDS_FIX" ? "fix" : v === "CLEAN" ? "ok" : ""; }
+
+      /* one pill per round; the timeline is split where the rounds begin */
+      D.rounds.forEach(function (r) {
+        var li = document.createElement("li"); li.textContent = fmt(I.round, { r: r.round }); li.setAttribute("data-r", r.round); pills.appendChild(li);
+      });
+      var bounds = [], share = 0;
+      D.steps.forEach(function (s, k) { if (s.op === "fanout" && k) { bounds.push(k); } });
+      bounds.forEach(function (k) {
+        var i = document.createElement("i"); i.style.left = (k / D.steps.length * 100).toFixed(2) + "%"; timeline.insertBefore(i, head);
+      });
+
+      var steps = D.steps, i = 0, timer = null, playing = false, started = false, round = 0, sent = 0;
+      var nBox = root.querySelector("[data-n]"), okBox = root.querySelector("[data-ok]"), fixBox = root.querySelector("[data-fix]");
+      var verdictOf = {};                     // each reviewer's latest verdict in the round, as the director counts them
+      function tally() {
+        nBox.textContent = sent;
+        okBox.textContent = Object.keys(verdictOf).filter(function (k) { return verdictOf[k] === "ok"; }).length;
+        fixBox.textContent = Object.keys(verdictOf).filter(function (k) { return verdictOf[k] === "fix"; }).length;
+      }
+
+      function chips() {
+        endBox.textContent = "";
+        function chip(text, cls) { var c = document.createElement("span"); c.className = "pl-chip" + (cls ? " pl-chip--" + cls : ""); c.textContent = text; endBox.appendChild(c); }
+        chip(fmt(I.rounds, { n: D.rounds.length })); chip(fmt(I.letters, { n: D.letters })); chip(fmt(I.slowest, { n: D.max_ms }));
+        chip(D.f2p_pass ? I.sealed_ok : I.sealed_bad, D.f2p_pass ? "ok" : "bad");
+        chip(fmt(I.p2p, { n: D.p2p_n, k: D.p2p_fail }), D.p2p_fail ? "bad" : "ok");
+        var last = D.rounds[D.rounds.length - 1];
+        if (last && last.fix === 0) { chip(I.allpass, "ok"); }
+      }
+      function finish() {
+        playing = false; park();
+        Array.prototype.forEach.call(pills.children, function (li) { li.classList.add("is-done"); li.classList.remove("is-now"); });
+        chips();
+        root.classList.add("is-done");
+        btn.textContent = I.replay;
+      }
+      function setRound(r) {
+        round = r;
+        Array.prototype.forEach.call(pills.children, function (li) {
+          var n = Number(li.getAttribute("data-r"));
+          li.classList.toggle("is-now", n === r); li.classList.toggle("is-done", n < r);
+        });
+      }
+      function next() {
+        timer = null;
+        if (!playing) { return; }
+        if (i >= steps.length) { finish(); return; }
+        var s = steps[i], prev = i ? steps[i - 1].t : s.t;
+        i += 1;
+        head.style.left = (i / steps.length * 100).toFixed(2) + "%";
+        /* real seconds become milliseconds of playback (1%), with a floor and a ceiling */
+        var wait = Math.min(1200, Math.max(170, (s.t - prev) * 10));
+        var cls;
+        if (s.op === "team") {
+          ["writer"].concat(D.reviewers).forEach(function (id) { nodes[id].g.classList.add("is-on"); });
+          say(s.t, fmt(I.team, { n: s.n }), "");
+        } else if (s.op === "fanout") {
+          setRound(s.round);
+          D.reviewers.forEach(function (r) { nodes[r].g.classList.remove("is-ok", "is-fix"); nodes[r].st.textContent = ""; });
+          verdictOf = {}; tally();
+          say(s.t, fmt(I.fanout, { n: D.reviewers.length }), "");
+        } else if (s.op === "sendback") {
+          say(s.t, I.sendback, I.fix, "fix");
+        } else if (s.op === "mail") {
+          sent += 1; tally();
+          say(s.t, short(s.from) + " → " + short(s.to), s.bytes + " B · " + s.ms + " ms");
+          fly(s.from, s.to, "");
+        } else if (s.op === "inbound") {
+          cls = s.v === "patch" ? "" : verdictClass(s.v);
+          sent += 1;
+          if (s.from !== "writer" && cls) {
+            nodes[s.from].g.classList.add(cls === "fix" ? "is-fix" : "is-ok"); nodes[s.from].st.textContent = cls === "fix" ? I.fix : I.clean;
+            verdictOf[s.from] = cls;
+          }
+          tally();
+          say(s.t, short(s.from) + " → " + short(s.to),
+              s.v === "patch" ? I.patch : s.v === "NEEDS_FIX" ? I.fix : s.v === "CLEAN" ? I.clean : I.unclear, cls);
+          fly(s.from, s.to, cls);
+        } else if (s.op === "end") {
+          finish();
+          return;
+        }
+        timer = window.setTimeout(next, wait);
+      }
+      function reset() {
+        i = 0; round = 0; sent = 0; playing = true; started = true;
+        log.textContent = ""; endBox.textContent = ""; verdictOf = {}; tally();
+        root.classList.remove("is-done");
+        park();
+        Object.keys(nodes).forEach(function (id) { nodes[id].g.classList.remove("is-on", "is-ok", "is-fix"); if (nodes[id].st) { nodes[id].st.textContent = ""; } });
+        Array.prototype.forEach.call(pills.children, function (li) { li.classList.remove("is-now", "is-done"); });
+        head.style.left = "0";
+        btn.textContent = I.pause;
+      }
+      function start() {
+        if (timer) { window.clearTimeout(timer); timer = null; }
+        reset();
+        if (!reduced) { next(); return; }
+        /* no animation: the state the run ended in */
+        ["writer"].concat(D.reviewers).forEach(function (id) { nodes[id].g.classList.add("is-on"); });
+        var last0 = D.rounds[D.rounds.length - 1];
+        D.reviewers.forEach(function (r) { nodes[r].g.classList.add(last0 && last0.fix === 0 ? "is-ok" : "is-fix"); });
+        sent = D.letters;
+        nBox.textContent = sent; okBox.textContent = last0.clean; fixBox.textContent = last0.fix;
+        head.style.left = "100%";
+        D.rounds.forEach(function (r) {
+          say(r.round, fmt(I.round, { r: r.round }) + " · " + I.fix + " " + r.fix + " · " + I.clean + " " + r.clean, "");
+        });
+        playing = false;
+        finish();
+      }
+      function toggle() {
+        if (!playing && (i === 0 || i >= steps.length)) { start(); return; }
+        playing = !playing;
+        if (playing) { btn.textContent = I.pause; next(); }
+        else { window.clearTimeout(timer); timer = null; btn.textContent = I.play; }
+      }
+      btn.addEventListener("click", toggle);
+
+      if ("IntersectionObserver" in window && !reduced) {
+        var io = new IntersectionObserver(function (entries) {
+          if (entries.some(function (e) { return e.isIntersecting; })) { io.disconnect(); if (!started) { start(); } }
+        }, { threshold: 0.3 });
+        io.observe(root);
+      } else {
+        start();
+      }
+
+      /* copy buttons: say so only when the copy really happened */
+      function fallback(text) {
+        var ta = document.createElement("textarea"), ok = false;
+        ta.value = text; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0";
+        document.body.appendChild(ta); ta.select();
+        try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+        document.body.removeChild(ta);
+        return ok;
+      }
+      document.querySelectorAll(".pl-page [data-copy]").forEach(function (b) {
+        var idle = b.textContent;
+        b.addEventListener("click", function () {
+          function done(ok) {
+            b.textContent = ok ? I.copied : I.copy_fail;
+            window.setTimeout(function () { b.textContent = idle; }, ok ? 1500 : 3000);
+          }
+          var text = b.getAttribute("data-copy");
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(fallback(text)); });
+          } else {
+            done(fallback(text));
+          }
+        });
+      });
+
+      /* the header turns into a floating bar once the page has moved */
+      var header = document.querySelector(".md-header");
+      function onScroll() { if (header) { header.classList.toggle("is-scrolled", window.scrollY > 6); } }
+      window.addEventListener("scroll", onScroll, { passive: true });
+      onScroll();
+
+      /* sections rise into view as they are reached */
+      var reveals = document.querySelectorAll(".pl-reveal");
+      if (!("IntersectionObserver" in window)) {
+        reveals.forEach(function (n) { n.classList.add("is-in"); });
+      } else {
+        var ro = new IntersectionObserver(function (entries) {
+          entries.forEach(function (e) { if (e.isIntersecting) { e.target.classList.add("is-in"); ro.unobserve(e.target); } });
+        }, { rootMargin: "0px 0px -8% 0px", threshold: 0.08 });
+        reveals.forEach(function (n) { ro.observe(n); });
+      }
+      /* sections rise into view as they are reached. The items of a staggered row follow one another;
+         once they have arrived the row goes back to its ordinary hover behaviour */
+      var reveals = document.querySelectorAll(".pl-reveal, .pl-stagger");
+      function settle(n) {
+        n.classList.add("is-in");
+        if (n.classList.contains("pl-stagger")) { window.setTimeout(function () { n.classList.add("is-settled"); }, 950 + 80 * n.children.length); }
+      }
+      if (!("IntersectionObserver" in window)) {
+        reveals.forEach(settle);
+      } else {
+        var ro = new IntersectionObserver(function (entries) {
+          entries.forEach(function (e) { if (e.isIntersecting) { settle(e.target); ro.unobserve(e.target); } });
+        }, { rootMargin: "0px 0px -8% 0px", threshold: 0.08 });
+        reveals.forEach(function (n) { ro.observe(n); });
+      }
+    })();
+
+    /* ---- pulse and signal ----
+       One clock moves everything that is on screen and nothing else: a scene starts when it scrolls into
+       view and stops when it leaves. With "reduced motion" on, every scene shows one still frame.
+       Everything is drawn here, in the page: no library, no request. */
+    (function () {
+      "use strict";
+      var I = {{ i18n | tojson }};
+      var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      var NS = "http://www.w3.org/2000/svg";
+      var HUE = "var(--hue)", ACC = "var(--pl-accent)", OK = "#5fd691", FIX = "#ff9d60", DIM = "#807b96";
+      var running = [], frame = null;
+      var each = function (list, fn) { Array.prototype.forEach.call(list, fn); };
+
+      function wake() {
+        if (frame === null && !document.hidden && (running.length || fields.some(function (f) { return f.isOn(); }))) { frame = window.requestAnimationFrame(tick); }
+      }
+      function tick(now) {
+        frame = null;
+        fields.forEach(function (f) { if (f.isOn()) { f.step(now); } });
+        running.slice().forEach(function (s) { s.update(((now - s.t0) / 1000) % s.period); });
+        wake();
+      }
+      document.addEventListener("visibilitychange", wake);
+
+      function el(tag, attrs, parent) {
+        var n = document.createElementNS(NS, tag), k;
+        for (k in attrs) { if (Object.prototype.hasOwnProperty.call(attrs, k)) { n.setAttribute(k, attrs[k]); } }
+        if (parent) { parent.appendChild(n); }
+        return n;
+      }
+      function txt(parent, x, y, s, cls, anchor) {
+        var t = el("text", { x: x, y: y, "class": cls || "", "text-anchor": anchor || "middle" }, parent);
+        t.textContent = s;
+        return t;
+      }
+      /* 0 → 1 through [a, b], eased at both ends */
+      function seg(t, a, b) {
+        var k = Math.min(1, Math.max(0, (t - a) / (b - a)));
+        return k < .5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+      }
+      /* 1 inside [a, b], with a soft edge */
+      function win(t, a, b, f) {
+        f = f || .16;
+        return Math.min(1, seg(t, a, a + f), 1 - seg(t, b - f, b));
+      }
+      /* a path that knows its length, so a packet can ask where it is */
+      function line(parent, d, cls) {
+        var p = el("path", { d: d, "class": cls || "e" }, parent), len = 0;
+        cls = cls || "e";
+        return {
+          at: function (k) { if (!len) { len = p.getTotalLength(); } return p.getPointAtLength(len * k); },
+          hot: function (on, fix) { p.setAttribute("class", cls + (on ? " hot" : "") + (on && fix ? " fix" : "")); }
+        };
+      }
+      /* a lit point with a soft halo; kind "letter" is a small envelope instead of a dot */
+      function packet(parent, kind) {
+        var g = el("g", { "class": "pk", opacity: 0 }, parent);
+        if (kind === "letter") {
+          el("rect", { x: -8, y: -10, width: 16, height: 10, rx: 2, "class": "halo" }, g);
+          el("rect", { x: -6, y: -4, width: 12, height: 8, rx: 1.5 }, g);
+          el("path", { d: "M-6 -3.5 L0 1 L6 -3.5", "class": "flap" }, g);
+        } else {
+          el("circle", { r: 9, "class": "halo" }, g);
+          el("circle", { r: 3.2 }, g);
+        }
+        return {
+          put: function (x, y, color, visible) {
+            g.setAttribute("transform", "translate(" + x.toFixed(1) + " " + y.toFixed(1) + ")");
+            g.style.color = color;
+            g.setAttribute("opacity", visible ? 1 : 0);
+          }
+        };
+      }
+      /* a box with a name; its state is a class on the group, set by the scene */
+      function box(parent, x, y, w, h, label, cls) {
+        var base = "nd" + (cls ? " " + cls : ""), g = el("g", { "class": base }, parent);
+        el("rect", { x: x - w / 2, y: y - h / 2, width: w, height: h, rx: 7 }, g);
+        if (label) { txt(g, x, y + 3.8, label); }
+        return { set: function (c) { g.setAttribute("class", base + (c ? " " + c : "")); } };
+      }
+      /* starts and stops a scene with the box it lives in */
+      function run(scene, boxEl) {
+        var watch = null;
+        function off() { var k = running.indexOf(scene); if (k >= 0) { running.splice(k, 1); } }
+        if (reduced) { scene.update(scene.period * (scene.still || .45)); return function () {}; }
+        if ("IntersectionObserver" in window) {
+          watch = new IntersectionObserver(function (entries) {
+            entries.forEach(function (en) {
+              off();
+              if (en.isIntersecting) { scene.t0 = performance.now(); running.push(scene); }
+            });
+            wake();
+          }, { threshold: .15 });
+          watch.observe(boxEl);
+        } else { scene.t0 = performance.now(); running.push(scene); wake(); }
+        return function () { off(); if (watch) { watch.disconnect(); } };
+      }
+
+      /* write-review: the patch goes to the coordinator and out to three reviewers; the verdicts come
+         back, and one of them sends the patch back to the writer */
+      function teamScene(svg, say) {
+        var writer = box(svg, 44, 100, 56, 26, "writer");
+        var ring = el("circle", { cx: 142, cy: 100, r: 14, "class": "ring" }, svg);
+        el("circle", { cx: 142, cy: 100, r: 4, "class": "core" }, svg);
+        txt(svg, 142, 132, "director", "dim");
+        var ys = [56, 100, 144], i;
+        var rev = ys.map(function (y, k) { return box(svg, 250, y, 74, 24, "review " + (k + 1)); });
+        var mark = ys.map(function (y) { return el("circle", { cx: 280, cy: y, r: 3.2, fill: "currentColor", opacity: 0 }, svg); });
+        var toHub = line(svg, "M72 100 L128 100");
+        var toRev = [
+          line(svg, "M151 90 C 180 62, 184 56, 213 56"),
+          line(svg, "M156 100 L213 100"),
+          line(svg, "M151 110 C 180 138, 184 144, 213 144")
+        ];
+        var patch = packet(svg), back = packet(svg);
+        var fan = [0, 0, 0].map(function () { return packet(svg); }), ret = [0, 0, 0].map(function () { return packet(svg); });
+        return {
+          period: 7.2, still: .47,
+          update: function (t) {
+            var k, q, v, m;
+            k = seg(t, .3, 1.1); q = toHub.at(k); patch.put(q.x, q.y, HUE, k > 0 && k < 1);
+            m = seg(t, 4, 4.8); q = toHub.at(1 - m); back.put(q.x, q.y, FIX, m > 0 && m < 1);
+            toHub.hot(win(t, .2, 1.2) > .4 || (m > 0 && m < 1), m > 0 && m < 1);
+            writer.set(t > 4.2 && t < 6.4 ? "fix" : win(t, .2, 1.3) > .4 ? "on" : "");
+            for (i = 0; i < 3; i++) {
+              k = seg(t, 1.4, 2.2); q = toRev[i].at(k); fan[i].put(q.x, q.y, HUE, k > 0 && k < 1);
+              v = 2.7 + i * .15; k = seg(t, v, v + .7); q = toRev[i].at(1 - k); ret[i].put(q.x, q.y, i === 2 ? FIX : OK, k > 0 && k < 1);
+              toRev[i].hot(win(t, 1.3, 2.4) > .4 || (k > 0 && k < 1), i === 2 && k > 0 && k < 1);
+              m = t > v + .6 && t < 6.4;
+              rev[i].set(m ? (i === 2 ? "fix" : "ok") : win(t, 1.3, 2.4) > .4 ? "on" : "");
+              mark[i].setAttribute("opacity", m ? 1 : 0);
+              mark[i].style.color = i === 2 ? FIX : OK;
+            }
+            ring.setAttribute("r", (14 + 5 * Math.sin(Math.PI * seg(t, 1.3, 2.5))).toFixed(2));
+            say(I.say_team[t < 1.4 ? 0 : t < 2.7 ? 1 : t < 4 ? 2 : t < 6.4 ? 3 : 4]);
+          }
+        };
+      }
+
+      /* the launcher: Codex drops a letter into the mailbox and the flag goes up; agents take it out,
+         and their replies come back the same way */
+      function mailScene(svg, say) {
+        var codex = box(svg, 46, 102, 60, 28, "codex");
+        var mb = el("g", { "class": "nd" }, svg);
+        el("rect", { x: 112, y: 82, width: 54, height: 40, rx: 7 }, mb);
+        el("path", { d: "M123 94 H155", "class": "slot", "stroke-width": 3, "stroke-linecap": "round" }, mb);
+        txt(svg, 139, 142, "mailbox", "dim");
+        var flag = el("g", { "class": "flag" }, svg);
+        el("path", { d: "M116 82 V70" }, flag);
+        el("rect", { x: 116, y: 70, width: 12, height: 8, rx: 1.5 }, flag);
+        var agent = box(svg, 246, 64, 72, 24, "agent"), sub = box(svg, 246, 138, 72, 24, "subagent");
+        var inbox = line(svg, "M76 98 L112 98");
+        var outs = [line(svg, "M166 90 C 188 80, 188 64, 210 64"), line(svg, "M166 114 C 188 124, 188 138, 210 138")];
+        var lit = packet(svg, "letter"), ret = packet(svg, "letter");
+        var out = [packet(svg, "letter"), packet(svg, "letter")], reply = [packet(svg), packet(svg)];
+        return {
+          period: 6.6, still: .42,
+          update: function (t) {
+            var k, q, i, up = t > .95 && t < 4.15;
+            k = seg(t, .25, .95); q = inbox.at(k); lit.put(q.x, q.y - 1, HUE, k > 0 && k < 1);
+            k = seg(t, 3.5, 4.2); q = inbox.at(1 - k); ret.put(q.x, q.y - 1, OK, k > 0 && k < 1);
+            inbox.hot(win(t, .15, 1.05) > .4 || (k > 0 && k < 1));
+            for (i = 0; i < 2; i++) {
+              k = seg(t, 1.35 + i * .12, 2.05 + i * .12); q = outs[i].at(k); out[i].put(q.x, q.y, HUE, k > 0 && k < 1);
+              k = seg(t, 2.7 + i * .12, 3.4 + i * .12); q = outs[i].at(1 - k); reply[i].put(q.x, q.y, OK, k > 0 && k < 1);
+              outs[i].hot(win(t, 1.25, 3.6) > .4);
+            }
+            flag.setAttribute("transform", up ? "" : "rotate(-75 116 82)");
+            mb.setAttribute("class", "nd" + (t > 3.45 && t < 4.3 ? " ok" : up ? " on" : ""));
+            codex.set(win(t, .15, 1.05) > .4 || (t > 3.4 && t < 4.3) ? "on" : "");
+            agent.set(win(t, 1.25, 3.55) > .4 ? "on" : "");
+            sub.set(win(t, 1.4, 3.7) > .4 ? "on" : "");
+            say(I.say_mail[t < 1.3 ? 0 : t < 2.6 ? 1 : t < 4.4 ? 2 : 3]);
+          }
+        };
+      }
+
+      /* several machines: the new one joins through the seed address, learns who is there, then calls
+         an actor on the other machine by name */
+      function clusterScene(svg, say) {
+        el("rect", { x: 14, y: 56, width: 114, height: 100, rx: 10, "class": "frame" }, svg);
+        var other = el("rect", { x: 172, y: 56, width: 114, height: 100, rx: 10, "class": "frame" }, svg);
+        txt(svg, 71, 76, "machine A", "dim"); txt(svg, 229, 76, "machine B", "dim");
+        var seed = box(svg, 150, 40, 104, 20, "10.0.0.10:8100");
+        [[50, 110], [96, 136]].forEach(function (p) { el("circle", { cx: p[0], cy: p[1], r: 4, "class": "dot" }, svg); });
+        var late = [[204, 136], [250, 110]].map(function (p) { return el("circle", { cx: p[0], cy: p[1], r: 4, "class": "dot off" }, svg); });
+        var join = line(svg, "M229 56 C 222 50, 214 46, 202 43", "e dash");
+        var link = line(svg, "M98 43 C 86 46, 78 50, 71 56", "e dash");
+        var hop1 = line(svg, "M96 136 C 96 86, 140 92, 150 52", "e dash");
+        var hop2 = line(svg, "M150 52 C 160 92, 250 72, 250 106", "e dash");
+        var direct = line(svg, "M204 136 L96 136");
+        var hello = packet(svg), gossip = [packet(svg), packet(svg)], call = packet(svg);
+        return {
+          period: 8, still: .43,
+          update: function (t) {
+            var k, q, joined = t > 1.1;
+            k = seg(t, .2, 1); q = join.at(k); hello.put(q.x, q.y, HUE, k > 0 && k < 1);
+            seed.set(win(t, .1, 2.8) > .4 ? "on" : "");
+            other.setAttribute("class", "frame" + (joined ? " on" : ""));
+            late.forEach(function (d) { d.setAttribute("class", "dot" + (joined ? "" : " off")); });
+            k = seg(t, 1.9, 2.6); q = link.at(k); gossip[0].put(q.x, q.y, HUE, k > 0 && k < 1);
+            q = join.at(1 - k); gossip[1].put(q.x, q.y, HUE, k > 0 && k < 1);
+            join.hot(win(t, .1, 1.1) > .4 || (k > 0 && k < 1));
+            link.hot(win(t, 1.9, 2.7) > .4);
+            if (t < 3.8) { k = seg(t, 3.1, 3.8); q = hop1.at(k); } else { k = seg(t, 3.8, 4.5); q = hop2.at(k); }
+            call.put(q.x, q.y, HUE, k > 0 && k < 1);
+            hop1.hot(win(t, 3, 3.85) > .4);
+            hop2.hot(win(t, 3.8, 4.6) > .4);
+            k = seg(t, 5, 5.7); q = direct.at(k); call.put(q.x, q.y, HUE, k > 0 && k < 1);
+            direct.hot(k > 0 && k < 1);
+            say(I.say_cluster[t < 1.9 ? 0 : t < 3.1 ? 1 : t < 4.9 ? 2 : 3]);
+          }
+        };
+      }
+
+      /* with Ray: scheduling stays where it is. A call between two actors goes straight across; what
+         goes through the object store waits its turn */
+      function rayScene(svg, say) {
+        [44, 150, 256].forEach(function (x) {
+          el("rect", { x: x - 17, y: 40, width: 34, height: 20, rx: 5, "class": "ray" }, svg);
+          txt(svg, x, 54.3, "ray", "dim");
+        });
+        txt(svg, 150, 76, "Ray · scheduling, resources", "dim");
+        var store = box(svg, 150, 98, 96, 24, "object store", "dashed");
+        var a = box(svg, 44, 136, 46, 26, "actor"), b = box(svg, 256, 136, 46, 26, "actor");
+        var via = [line(svg, "M60 126 L102 106", "e dash"), line(svg, "M198 106 L240 126", "e dash")];
+        var direct = line(svg, "M67 140 C 110 166, 190 166, 233 140");
+        var slow = packet(svg), fast = [0, 0, 0, 0].map(function () { return packet(svg); });
+        return {
+          period: 6.6, still: .3,
+          update: function (t) {
+            var k, q, i, busy = false;
+            k = seg(t, .3, 2.9);
+            q = k < .5 ? via[0].at(k * 2) : via[1].at((k - .5) * 2);
+            slow.put(q.x, q.y, DIM, k > 0 && k < 1);
+            store.set(k > .2 && k < .8 ? "on" : "");
+            via[0].hot(win(t, .3, 1.6) > .4);
+            via[1].hot(win(t, 1.6, 2.9) > .4);
+            for (i = 0; i < 4; i++) {
+              k = seg(t, .9 + i * .5, 1.5 + i * .5); q = direct.at(k); fast[i].put(q.x, q.y, HUE, k > 0 && k < 1);
+              busy = busy || (k > 0 && k < 1);
+            }
+            direct.hot(busy);
+            a.set(win(t, .25, 3) > .4 || busy ? "on" : "");
+            b.set(win(t, .9, 3) > .4 ? "on" : "");
+            say(I.say_ray[busy ? 1 : 0]);
+          }
+        };
+      }
+
+      /* the states of a mailbox as a track. Two letters: the first is read, claimed and completed; the
+         second is claimed straight from unread, loses its lease, is taken over, and ends as failed */
+      function lifeScene(svg, tall) {
+        function station(x, y, w, label) {
+          var g = el("g", { "class": "st" }, svg);
+          el("rect", { x: x - w / 2, y: y - 15, width: w, height: 30, rx: 15 }, g);
+          txt(g, x, y + 4.3, label);
+          return { set: function (c) { g.setAttribute("class", "st" + (c ? " " + c : "")); } };
+        }
+        var st, e, send, loop, loopT, fill = null;
+        if (tall) {
+          st = [station(150, 36, 72, "unread"), station(150, 98, 60, "read"), station(150, 168, 92, "processing"), station(150, 264, 88, "completed"), station(150, 334, 68, "failed")];
+          send = line(svg, "M150 -12 L150 19", "ln");
+          e = [line(svg, "M150 52 L150 82", "ln"), line(svg, "M150 114 L150 152", "ln"), line(svg, "M114 44 C 66 70, 66 150, 102 166", "ln dash"), line(svg, "M150 184 L150 248", "ln"), line(svg, "M190 184 C 200 230, 236 300, 184 330", "ln")];
+          txt(svg, 160, 71, "mail_read", "t", "start"); txt(svg, 160, 137, "mail_claim", "t", "start");
+          txt(svg, 34, 106, "mail_claim", "t"); txt(svg, 34, 120, "direct", "t");
+          txt(svg, 160, 221, "mail_finish", "t", "start"); txt(svg, 268, 268, "mail_finish", "t");
+          loop = line(svg, "M196 160 C 236 146, 236 190, 196 176", "ln dash");
+          loopT = [txt(svg, 276, 164, "lease expires", "t"), txt(svg, 276, 178, "re-claim", "t")];
+        } else {
+          st = [station(48, 74, 72, "unread"), station(168, 74, 60, "read"), station(300, 74, 92, "processing"), station(488, 46, 88, "completed"), station(488, 116, 68, "failed")];
+          send = line(svg, "M-14 74 L10 74", "ln");
+          e = [line(svg, "M84 74 L138 74", "ln"), line(svg, "M198 74 L254 74", "ln"), line(svg, "M48 90 C 48 150, 256 150, 256 90", "ln dash"), line(svg, "M346 68 C 390 68, 410 46, 444 46", "ln"), line(svg, "M346 80 C 390 80, 410 116, 454 116", "ln")];
+          txt(svg, 111, 62, "mail_read", "t"); txt(svg, 226, 62, "mail_claim", "t"); txt(svg, 150, 148, "mail_claim · direct", "t");
+          txt(svg, 392, 38, "mail_finish", "t"); txt(svg, 372, 120, "mail_finish", "t");
+          loop = line(svg, "M286 58 C 286 22, 314 22, 314 58", "ln dash");
+          loopT = [txt(svg, 300, 14, "lease expires · re-claim", "t")];
+          el("rect", { x: 266, y: 96, width: 58, height: 4, rx: 2, "class": "lease" }, svg);
+          fill = el("rect", { x: 266, y: 96, width: 0, height: 4, rx: 2, "class": "lease__fill" }, svg);
+          txt(svg, 332, 101, "lease", "t", "start");
+        }
+        var pa = packet(svg), pb = packet(svg), tools = document.querySelectorAll("[data-tool]");
+        function tool(name, on) { each(tools, function (c) { if (c.getAttribute("data-tool") === name) { c.classList.toggle("is-hot", on); } }); }
+        return {
+          period: 11.6, still: .3,
+          update: function (t) {
+            var k, q, s0, k0, k1, k3, k4, k5, lease, onA = false, onB = false;
+            /* the letters arrive */
+            k = seg(t, 0, .3); if (k > 0 && k < 1) { q = send.at(k); pa.put(q.x, q.y, ACC, true); onA = true; }
+            k = seg(t, 4.9, 5.2); if (k > 0 && k < 1) { q = send.at(k); pb.put(q.x, q.y, ACC, true); onB = true; }
+            s0 = win(t, 0, .35) > .4 || win(t, 4.9, 5.25) > .4;
+            send.hot(s0); tool("mail_send", s0);
+            /* the first letter */
+            k0 = seg(t, .3, 1); if (!onA && k0 > 0 && k0 < 1) { q = e[0].at(k0); pa.put(q.x, q.y, ACC, true); onA = true; }
+            e[0].hot(k0 > 0 && k0 < 1);
+            k1 = seg(t, 1.5, 2.2); if (!onA && k1 > 0 && k1 < 1) { q = e[1].at(k1); pa.put(q.x, q.y, ACC, true); onA = true; }
+            e[1].hot(k1 > 0 && k1 < 1);
+            k4 = seg(t, 4, 4.7); if (!onA && k4 > 0 && k4 < 1) { q = e[3].at(k4); pa.put(q.x, q.y, OK, true); onA = true; }
+            e[3].hot(k4 > 0 && k4 < 1);
+            if (!onA) { pa.put(0, 0, ACC, false); }
+            /* the second letter */
+            k3 = seg(t, 5.2, 6); if (!onB && k3 > 0 && k3 < 1) { q = e[2].at(k3); pb.put(q.x, q.y, ACC, true); onB = true; }
+            e[2].hot(k3 > 0 && k3 < 1);
+            k5 = seg(t, 8.9, 9.6); if (!onB && k5 > 0 && k5 < 1) { q = e[4].at(k5); pb.put(q.x, q.y, FIX, true); onB = true; }
+            e[4].hot(k5 > 0 && k5 < 1, k5 > 0 && k5 < 1);
+            if (!onB) { pb.put(0, 0, ACC, false); }
+            tool("mail_read", k0 > 0 && k0 < 1);
+            tool("mail_claim", (k1 > 0 && k1 < 1) || (k3 > 0 && k3 < 1));
+            tool("mail_finish", (k4 > 0 && k4 < 1) || (k5 > 0 && k5 < 1));
+            /* which station holds a letter */
+            st[0].set(t < 1 || (t > 4.9 && t < 6) ? "on" : "");
+            st[1].set(t > .9 && t < 2.2 ? "on" : "");
+            st[2].set(t > 2.1 && t < 4.7 ? "on" : t > 5.9 && t < 9.6 ? (t > 7.6 && t < 8.4 ? "fix" : "on") : "");
+            st[3].set(t > 4.6 && t < 10.6 ? "ok" : "");
+            st[4].set(t > 9.5 && t < 10.6 ? "fix" : "");
+            /* the lease: the first letter finishes while its lease lasts, the second one's runs out */
+            lease = t < 2.2 ? 0 : t < 4 ? 1 - .45 * seg(t, 2.2, 4) : t < 5.9 ? 0 : t < 7.8 ? 1 - seg(t, 5.9, 7.8) : t < 8.4 ? 0 : 1 - .35 * seg(t, 8.4, 9.6);
+            if (fill) {
+              fill.setAttribute("width", (58 * lease).toFixed(1));
+              fill.setAttribute("class", "lease__fill" + (lease > 0 && lease < .35 ? " low" : ""));
+            }
+            k = win(t, 7.6, 8.5) > .3;
+            loop.hot(k, true);
+            loopT.forEach(function (n) { n.setAttribute("class", "t" + (k ? " hot fix" : "")); });
+          }
+        };
+      }
+
+      var builders = { team: teamScene, mail: mailScene, cluster: clusterScene, ray: rayScene };
+      each(document.querySelectorAll("[data-scene]"), function (panel) {
+        var make = builders[panel.getAttribute("data-scene")], label = panel.querySelector("[data-say]");
+        if (!make) { return; }
+        var svg = el("svg", { viewBox: "0 0 300 170", "aria-hidden": "true" }, panel);
+        run(make(svg, function (s) { if (label && label.textContent !== s) { label.textContent = s; } }), panel);
+      });
+      /* the track is drawn sideways on wide screens and top to bottom on narrow ones */
+      var lifeBox = document.querySelector("[data-life]"), stopLife = null;
+      if (lifeBox) {
+        var narrow = window.matchMedia("(max-width: 600px)");
+        var buildLife = function () {
+          if (stopLife) { stopLife(); }
+          while (lifeBox.firstChild) { lifeBox.removeChild(lifeBox.firstChild); }
+          lifeBox.setAttribute("viewBox", narrow.matches ? "0 0 320 356" : "0 0 560 200");
+          stopLife = run(lifeScene(lifeBox, narrow.matches), lifeBox);
+        };
+        buildLife();
+        if (narrow.addEventListener) { narrow.addEventListener("change", buildLife); }
+      }
+
+      /* the field behind a headline: a lattice of small nodes. A pulse sets out every few seconds and
+         the nodes light up as it passes. The pointer wakes the nodes near it; a click starts a pulse
+         there. One field opens the page, the same field closes it */
+      var fields = [];
+      each(document.querySelectorAll("[data-field]"), function (field) {
+        var host = field.parentElement, ctx = field.getContext && field.getContext("2d");
+        if (!ctx) { return; }
+        var w = 0, h = 0, dpr = 1, pts = [], waves = [], last = -1e9, on = false;
+        var ink = "#4f46e5", tip = "#0e9fb7", mx = -1e4, my = -1e4;
+        var tokens = function () {
+          var cs = getComputedStyle(document.documentElement);
+          ink = cs.getPropertyValue("--pl-accent").trim() || ink;
+          tip = cs.getPropertyValue("--pl-cyan").trim() || tip;
+        };
+        var draw = function (now, still) {
+          var t = now / 1000, i, j, q, a, d, v, fade, narrow = w < 700, band = narrow ? 95 : 170, lift = narrow ? .6 : .8;
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, w, h);
+          for (j = 0; j < pts.length; j++) {
+            q = pts[j];
+            a = .035 + .03 * (1 + Math.sin(t * .8 + q.p));
+            for (i = 0; i < waves.length; i++) {
+              v = waves[i];
+              d = Math.sqrt((q.x - v.x) * (q.x - v.x) + (q.y - v.y) * (q.y - v.y)) - v.r;
+              if (d < 0) { d = -d; }
+              if (d < band) { a += lift * Math.exp(-d * d / (band * band / 19)); }
+            }
+            if (!still) {
+              d = Math.sqrt((q.x - mx) * (q.x - mx) + (q.y - my) * (q.y - my));
+              if (d < 140) { a += .3 * (1 - d / 140); }
+            }
+            fade = 1 - .6 * Math.min(1, Math.max(0, (q.y - h * .45) / (h * .55)));
+            d = q.r * (1 + Math.max(0, a - .15) * .9);
+            if (a > .22) {                       /* the crest of a pulse: a soft halo under each node */
+              ctx.globalAlpha = (a - .22) * .3 * fade;
+              ctx.fillStyle = ink;
+              ctx.beginPath(); ctx.arc(q.x, q.y, d + 5, 0, 6.2832); ctx.fill();
+            }
+            ctx.globalAlpha = Math.min(.95, a) * fade;
+            ctx.fillStyle = a > .5 ? tip : ink;
+            ctx.beginPath(); ctx.arc(q.x, q.y, d, 0, 6.2832); ctx.fill();
+          }
+          ctx.lineWidth = 1; ctx.strokeStyle = tip;
+          for (i = 0; i < waves.length; i++) {
+            v = waves[i];
+            ctx.globalAlpha = .2 * Math.max(0, 1 - v.r / v.far);
+            ctx.beginPath(); ctx.arc(v.x, v.y, v.r, 0, 6.2832); ctx.stroke();
+          }
+          ctx.globalAlpha = 1;
+        };
+        var fit = function () {
+          var r = field.getBoundingClientRect(), gap = r.width < 700 ? 30 : 36, x, y, n;
+          w = r.width; h = r.height;
+          dpr = Math.min(2, window.devicePixelRatio || 1);
+          field.width = Math.round(w * dpr); field.height = Math.round(h * dpr);
+          pts = [];
+          for (y = gap; y < h; y += gap) {
+            n = 0;
+            for (x = gap * .5; x < w; x += gap) {
+              pts.push({ x: x + (n * 7 + y * 13) % 11 - 5, y: y + (n * 5 + y * 3) % 9 - 4, p: (n * 31 + y * 17) % 100 / 100 * 6.2832, r: 1.1 + (n * 13 + y * 7) % 10 / 10 });
+              n += 1;
+            }
+          }
+          draw(performance.now(), true);
+        };
+        var far = function () { return Math.sqrt(w * w + h * h); };
+        fields.push({
+          isOn: function () { return on; },
+          step: function (now) {
+            var i, v;
+            if (!w) { return; }
+            if (now - last > 2900) { last = now; waves.push({ x: w / 2, y: Math.min(250, h * .4), t0: now, r: 0, far: far() }); }
+            for (i = waves.length - 1; i >= 0; i--) {
+              v = waves[i]; v.r = (now - v.t0) * .56;
+              if (v.r > v.far + 160) { waves.splice(i, 1); }
+            }
+            draw(now, false);
+          }
+        });
+        host.addEventListener("pointermove", function (e) {
+          var r = field.getBoundingClientRect();
+          mx = e.clientX - r.left; my = e.clientY - r.top;
+        });
+        host.addEventListener("pointerleave", function () { mx = -1e4; my = -1e4; });
+        host.addEventListener("pointerdown", function (e) {
+          var r = field.getBoundingClientRect();
+          if (reduced || (e.target.closest && e.target.closest("a, button, .pl-stage"))) { return; }
+          waves.push({ x: e.clientX - r.left, y: e.clientY - r.top, t0: performance.now(), r: 0, far: far() });
+          wake();
+        });
+        var queued = false;
+        window.addEventListener("resize", function () {
+          if (!queued) {
+            queued = true;
+            window.requestAnimationFrame(function () { queued = false; fit(); });
+          }
+        });
+        tokens();
+        fit();
+        if (!reduced) {
+          if ("IntersectionObserver" in window) {
+            new IntersectionObserver(function (entries) {
+              entries.forEach(function (en) { on = en.isIntersecting; });
+              wake();
+            }, { threshold: 0 }).observe(host);
+          } else { on = true; wake(); }
+        }
+        if ("MutationObserver" in window) {
+          new MutationObserver(function () { tokens(); draw(performance.now(), true); }).observe(document.body, { attributes: true, attributeFilter: ["data-md-color-scheme"] });
+        }
+      });
+
+      /* the three numbers of the hero count up once */
+      each(document.querySelectorAll("[data-count]"), function (n) {
+        var target = parseFloat(n.getAttribute("data-count")), dec = Number(n.getAttribute("data-dec") || 0), t0 = null;
+        if (reduced) { return; }
+        n.textContent = (0).toFixed(dec);
+        window.setTimeout(function () {
+          function step(ts) {
+            if (t0 === null) { t0 = ts; }
+            var k = Math.min(1, (ts - t0) / 1300), e = 1 - Math.pow(1 - k, 3);
+            n.textContent = (target * e).toFixed(dec);
+            if (k < 1) { window.requestAnimationFrame(step); }
+          }
+          window.requestAnimationFrame(step);
+        }, 520);
+      });
+
+      /* runtime: each fact takes its turn and the lines of code it is about light up with it.
+         Resting the pointer on a fact holds it */
+      (function () {
+        var code = document.querySelector("[data-code]"), tiles = document.querySelectorAll(".pl-tile[data-lines]");
+        if (!code || !tiles.length) { return; }
+        var lines = code.querySelectorAll(".ln"), cur = -1, hold = false, timer = null;
+        function show(i) {
+          cur = i;
+          var want = tiles[i].getAttribute("data-lines").split(" ");
+          each(tiles, function (t, k) { t.classList.toggle("is-hot", k === i); });
+          each(lines, function (l) { l.classList.toggle("is-hot", want.indexOf(l.getAttribute("data-l")) >= 0); });
+        }
+        function next() {
+          timer = null;
+          if (hold) { return; }
+          show((cur + 1) % tiles.length);
+          timer = window.setTimeout(next, 3400);
+        }
+        each(tiles, function (t, k) {
+          t.addEventListener("pointerenter", function () { hold = true; show(k); });
+          t.addEventListener("pointerleave", function () { hold = false; });
+        });
+        if (reduced || !("IntersectionObserver" in window)) { show(0); return; }
+        var io = new IntersectionObserver(function (entries) {
+          entries.forEach(function (en) {
+            if (!en.isIntersecting) {
+              hold = false;
+              if (timer !== null) { window.clearTimeout(timer); timer = null; }
+            } else if (timer === null) { next(); }
+          });
+        }, { threshold: .3 });
+        io.observe(code);
+      }());
+
+      /* the stage knows whether the replay is running from the label of its button */
+      var stage = document.querySelector(".pl-stage"), play = document.querySelector("[data-play]");
+      if (stage && play && "MutationObserver" in window) {
+        var playing = function () { stage.classList.toggle("is-playing", play.textContent === I.pause); };
+        new MutationObserver(playing).observe(play, { childList: true, characterData: true, subtree: true });
+        playing();
+      }
+
+      /* how far down the page the reader is: a thin line under the floating header */
+      var header = document.querySelector(".md-header");
+      if (header && !reduced) {
+        var bar = document.createElement("div"), queued = false;
+        var track = function () {
+          var room = document.documentElement.scrollHeight - window.innerHeight;
+          queued = false;
+          bar.style.transform = "scaleX(" + (room > 0 ? Math.min(1, Math.max(0, window.scrollY / room)) : 0).toFixed(4) + ")";
+        };
+        bar.className = "pl-progress";
+        header.appendChild(bar);
+        window.addEventListener("scroll", function () {
+          if (!queued) { queued = true; window.requestAnimationFrame(track); }
+        }, { passive: true });
+        window.addEventListener("resize", track);
+        track();
+      }
+
+      /* a pulse runs along the top edge of each section the first time the section comes into view */
+      if ("IntersectionObserver" in window && !reduced) {
+        var so = new IntersectionObserver(function (entries) {
+          entries.forEach(function (en) {
+            if (en.isIntersecting) { en.target.classList.add("is-seen"); so.unobserve(en.target); }
+          });
+        }, { threshold: 0 });
+        each(document.querySelectorAll(".pl-sec"), function (s) { so.observe(s); });
+      }
+
+      /* on a use-case card the pointer brings a soft light with it */
+      each(document.querySelectorAll(".pl-card"), function (c) {
+        c.addEventListener("pointermove", function (e) {
+          var s = c.querySelector(".pl-sig"), r;
+          if (!s || typeof e.clientX !== "number") { return; }
+          r = s.getBoundingClientRect();
+          s.style.setProperty("--mx", Math.round(e.clientX - r.left) + "px");
+          s.style.setProperty("--my", Math.round(e.clientY - r.top) + "px");
+        });
+      });
+    })();
+  </script>
+{% endblock %}
+
+{% block content %}{% endblock %}
+{% block footer %}
+  {{ super() }}
+{% endblock %}
