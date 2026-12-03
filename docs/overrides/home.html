@@ -166,6 +166,28 @@
     .md-footer { background: transparent; color: var(--pl-ink-3); font-family: var(--pl-font); }
     .md-footer-meta { background: transparent; border-top: 1px solid var(--pl-line); font-size: 13px; }
     .md-footer-meta .md-icon { color: var(--pl-ink-3); }
+    /* the language switch of the header as one button: both languages are shown, the current one is lit,
+       one click goes to the other one. The script puts it in place of the theme's dropdown (which stays
+       on the other pages, and here for a browser without script) */
+    .pl-lang {
+      display: inline-flex; flex: none; align-self: center; height: 30px; padding: 0; overflow: hidden; border-radius: 999px;
+      background: var(--pl-surface); box-shadow: inset 0 0 0 1px var(--pl-line); color: var(--pl-ink-3);
+      font: 600 12.5px/1 var(--pl-font); letter-spacing: 0; vertical-align: middle;
+      transition: box-shadow .15s ease, color .15s ease;
+    }
+    .pl-lang[hidden] { display: none; }
+    .pl-lang span { display: inline-flex; align-items: center; height: 100%; padding: 0 11px; transition: color .15s ease, background-color .15s ease; }
+    .pl-lang span + span { box-shadow: inset 1px 0 0 var(--pl-line); }
+    .pl-lang .is-on { color: var(--pl-accent-ink); background: var(--pl-accent-soft); }
+    .pl-lang:hover { box-shadow: inset 0 0 0 1px var(--pl-accent-line); color: var(--pl-ink); }
+    .pl-lang:hover .is-on { color: var(--pl-accent); }
+    .md-header.is-pl-lang .md-header__option:not([data-md-component="palette"]) { display: none; }
+    /* on a narrow screen the button shows only the language it switches to: as wide as the theme's icon was */
+    @media (max-width: 420px) {
+      .pl-lang .is-on { display: none; }
+      .pl-lang span, .pl-lang span + span { padding: 0 8px; box-shadow: none; color: var(--pl-ink-2); }
+      .pl-lang:hover span { color: var(--pl-accent-ink); }
+    }
 
     /* ---- landing page ---- */
     .pl-page {
@@ -656,6 +678,13 @@
     }
   </style>
   <noscript><style>.pl-reveal, .pl-stagger > * { opacity: 1; transform: none; }</style></noscript>
+
+  {# The language switch. Its address is relative to this page (the Chinese pages live under zh/, see
+     static_i18n in mkdocs.yml), so it works wherever the site is served. base_url is "." on the English
+     page and ".." on the Chinese one #}
+  <a class="pl-lang" data-lang href="{{ base_url }}{{ '/' if zh else '/zh/' }}" hreflang="{{ 'en' if zh else 'zh' }}" aria-label="{{ '切换到英文' if zh else '切换到中文' }}" title="{{ '切换到英文' if zh else '切换到中文' }}" hidden>
+    <span lang="en"{{ '' if zh else ' class="is-on"' }}>EN</span><span lang="zh"{{ ' class="is-on"' if zh else '' }}>中文</span>
+  </a>
 
   <div class="pl-page">
 
@@ -1840,6 +1869,16 @@ SEED=10.0.0.10:8100 pulsing -- codex</code></pre>
         var playing = function () { stage.classList.toggle("is-playing", play.textContent === I.pause); };
         new MutationObserver(playing).observe(play, { childList: true, characterData: true, subtree: true });
         playing();
+      }
+
+      /* the language switch takes the place of the theme's dropdown in the header; without script the
+         dropdown stays and the button is not shown */
+      var lang = document.querySelector("[data-lang]"), head = document.querySelector(".md-header");
+      var dropdown = head && head.querySelector('.md-header__option:not([data-md-component="palette"])');
+      if (lang && dropdown) {
+        dropdown.after(lang);
+        lang.hidden = false;
+        head.classList.add("is-pl-lang");
       }
 
       /* how far down the page the reader is: a thin line under the floating header */
