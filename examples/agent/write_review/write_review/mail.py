@@ -28,17 +28,32 @@ class TeamMail:
         self.directory = directory
         self.client = None
         self.ledger = None  # set by the director for the run in progress
+        self.durable = False  # mailboxes journal their state under run_dir/mailboxes
 
     @classmethod
     async def start(cls, run_dir):
         """Host the mailbox directory on this node and open the director's mailbox.
         ``pul.init()`` must have been called first."""
-        log = pathlib.Path(run_dir) / "mail" / "director" / "mail-events.jsonl"
+        root = pathlib.Path(run_dir)
+        log = root / "mail" / "director" / "mail-events.jsonl"
         log.parent.mkdir(parents=True, exist_ok=True)
-        directory = await MailboxDirectory.spawn(
-            name=DIRECTORY_NAME, event_log=str(log)
-        )
+        # Durable mailboxes need a library that knows mailbox_state_dir (the journal added
+        # for exactly this). On an older library the team runs in memory, and --resume
+        # refuses to start rather than pretend.
+        try:
+            directory = await MailboxDirectory.spawn(
+                name=DIRECTORY_NAME,
+                event_log=str(log),
+                mailbox_state_dir=str(root / "mailboxes"),
+            )
+            durable = True
+        except TypeError:
+            directory = await MailboxDirectory.spawn(
+                name=DIRECTORY_NAME, event_log=str(log)
+            )
+            durable = False
         mail = cls(directory)
+        mail.durable = durable
         mail.client = await MailboxClient.connect(DIRECTOR, register_kind="router")
         return mail
 
@@ -53,11 +68,15 @@ class TeamMail:
         """The address workers join the network through."""
         return str(pul.get_system().addr)
 
-    async def send(self, to, subject, body, thread_id):
+    async def send(self, to, subject, body, thread_id, key=None):
         """Mail one letter and return its record. The call returns once the letter is in
-        the recipient's mailbox; the time that takes is what the ledger records."""
+        the recipient's mailbox; the time that takes is what the ledger records. With
+        `key`, sending the same letter again returns the original instead of a second
+        one: that is what makes a resumed run safe to repeat."""
         t0 = time.monotonic()
-        message = await self.client.send(to, subject, body, uuid.uuid4().hex, thread_id)
+        message = await self.client.send(
+            to, subject, body, key or uuid.uuid4().hex, thread_id
+        )
         if self.ledger:
             self.ledger.mail(to, body, (time.monotonic() - t0) * 1000, subject=subject)
         return message
@@ -65,6 +84,11 @@ class TeamMail:
     async def state(self, role, message_id):
         """The state of one letter in `role`'s mailbox: unread, read, processing, or done."""
         return (await self.client.status(role, message_id))["state"]
+
+    async def lease(self, role, message_id):
+        """When the claim on a processing letter runs out (wall-clock seconds). A
+        resumed run waits for it before asking a worker to claim the letter again."""
+        return (await self.client.status(role, message_id)).get("lease_until")
 
     async def replies(self, role, thread_id=None, since=0.0):
         """The letters `role` sent to the director, oldest first, with bodies. Only those
@@ -83,6 +107,12 @@ class TeamMail:
             offset += PAGE
         found.sort(key=lambda letter: letter["created_at"])
         return found
+
+    async def replies_to(self, role, letter_id, thread_id=None):
+        """The replies addressed to one letter, oldest first (a worker may answer the
+        same letter twice; the last one counts)."""
+        found = await self.replies(role, thread_id, since=0.0)
+        return [letter for letter in found if letter.get("in_reply_to") == letter_id]
 
     async def latest_reply(self, role, thread_id=None, since=0.0):
         letters = await self.replies(role, thread_id, since)

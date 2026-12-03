@@ -35,6 +35,9 @@ python -m write_review run --dry-run --check
 
 # 2. With a model
 python -m write_review run --check
+
+# 3. After a crash: continue the run in its directory
+python -m write_review run --resume runs/<time>-<repo> --check
 ```
 
 Both run the bundled task in [`tasks/interval_merge`](tasks/interval_merge): three
@@ -51,6 +54,8 @@ A run writes `runs/<time>-<repo>/`:
 | `logs/events-director.jsonl` | The director's ledger: every letter with its delivery time, every step |
 | `logs/*.log` | One Codex event log per session, with what its mailbox server printed if that failed |
 | `mail/director/mail-events.jsonl` | The mailboxes' own event log |
+| `state.json` | The director's checkpoint: phase, round, letters, verdicts so far |
+| `mailboxes/*.jsonl` | One journal per mailbox: its letters, states, leases and claim tokens |
 
 The mailboxes' log reads back as one document with the mailbox replay tool:
 
@@ -58,6 +63,35 @@ The mailboxes' log reads back as one document with the mailbox replay tool:
 python -m pulsing.mailbox replay runs/<run>/mail/director/mail-events.jsonl \
   --format markdown --output runs/<run>/discussion.md
 ```
+
+## Resuming after a crash
+
+A run can be killed and continued in the same directory:
+
+```bash
+python -m write_review run --resume runs/<time>-<repo> --check
+```
+
+What makes that work:
+
+- **The mailboxes journal their state.** Each mailbox writes every transition to
+  `mailboxes/<identity>.jsonl` before publishing it, and rebuilds its letters, states,
+  leases, claim tokens and idempotency keys from that journal when the new process starts
+  (the `mailbox_state_dir` argument of `pulsing.mailbox`; on a pulsing build that does not
+  have it, the mailboxes are memory-only and `--resume` refuses to start).
+- **Every letter has a deterministic idempotency key.** A resumed director that re-sends
+  the letter of the phase it was in gets the original letter back instead of a second copy.
+- **The checkpoint says where it was.** `state.json` is replaced atomically at every phase
+  change (team, writer, review, decide); the ledger stays the record of what happened.
+- **A letter a dead worker had claimed gets a successor.** The claim's lease still belongs
+  to the dead session, so the resumed run sends the next attempt of that letter (keyed by
+  the one it replaces) and completes it; the superseded letter remains in the mailbox as
+  the record of that attempt. Another session's claim cannot be released without its
+  token, and this example does not pretend otherwise.
+
+It does not promise that a side effect of a tool a worker ran happens exactly once, and a
+recovered mailbox is still in memory until its next transition is journaled: the journal
+covers a process restart, not a power loss.
 
 ## Which model answers
 
@@ -171,8 +205,9 @@ side effect happens exactly once. A session runs in Codex's sandbox, which lets 
 the rest of the machine: the writer is told to stay inside the repository, but nothing
 stops a model from looking further. Seen once, with its mailbox tools blocked: a writer
 read the task from the director's ledger in the run directory and made the change
-anyway. The mailboxes are in memory only: a run that is killed
-leaves its logs, not live mail. See [Agent Mailboxes](../../../docs/src/design/agent-mailboxes.md)
+anyway. The mailboxes journal to `mailboxes/` when the pulsing build supports it, so a
+killed run can be resumed; without that support they are in memory only and `--resume`
+refuses to start. See [Agent Mailboxes](../../../docs/src/design/agent-mailboxes.md)
 for the limits of the mailbox layer.
 
 ## Where the home-page replay comes from

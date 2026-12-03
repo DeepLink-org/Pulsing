@@ -13,7 +13,7 @@ import time
 
 import pulsing as pul
 
-from . import config, director, dry_run
+from . import config, director, dry_run, run_state
 from .ledger import Ledger
 from .mail import TeamMail
 from .sessions import CodexSessions, ScriptedSessions
@@ -79,37 +79,93 @@ def task_paths(args):
     return task_dir, repo, task_file
 
 
+def ledger_events(run_dir):
+    path = pathlib.Path(run_dir) / "logs" / "events-director.jsonl"
+    with path.open(encoding="utf-8") as source:
+        return [json.loads(line) for line in source if line.strip()]
+
+
+def resume_facts(run_dir):
+    """(task statement, task directory) of the run in this directory, from its ledger:
+    the task text and the task layout are what a resumed run cannot guess."""
+    events = ledger_events(run_dir)
+    task = next((e.get("body") for e in events if e.get("ev") == "user_input"), None)
+    task_dir = next(
+        (e.get("task_dir") for e in events if e.get("ev") == "config"), None
+    )
+    if not task:
+        raise ValueError(f"no task statement in {run_dir}/logs/events-director.jsonl")
+    return task, (pathlib.Path(task_dir) if task_dir else None)
+
+
 async def run(args):
     cfg = config.load(args.config, model=args.model, addr=args.addr)
     items = config.items_of(cfg)
-    task_dir, repo, task_file = task_paths(args)
-    task = task_file.read_text(encoding="utf-8")
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    run_dir = pathlib.Path(args.out).resolve() / f"{stamp}-{repo.name}"
-    while run_dir.exists():
-        stamp += "b"
-        run_dir = run_dir.with_name(f"{stamp}-{repo.name}")
-    worktree = run_dir / "worktree"
-    prepare(repo, worktree)
-    ledger = Ledger(run_dir)
-    ledger.emit(
-        "config",
-        team={k: v for k, v in cfg.items() if not k.startswith("_")},
-        items=items,
-        repo=str(repo),
-        model=(cfg["model"] or "whatever Codex is configured with"),
-    )
-    ledger.emit("user_input", to="director", chars=len(task), body=task)
+    resume = None
+    resume_dir = getattr(args, "resume", None)
+    if resume_dir:
+        run_dir = pathlib.Path(resume_dir).resolve()
+        try:
+            resume = run_state.read(run_dir / "state.json")
+        except run_state.StateError as error:
+            sys.exit(f"cannot resume: {error}")
+        if not resume:
+            sys.exit(f"cannot resume: {run_dir}/state.json is missing")
+        worktree = run_dir / "worktree"
+        if not worktree.is_dir():
+            sys.exit(f"cannot resume: {worktree} is missing")
+        try:
+            task, saved_task_dir = resume_facts(run_dir)
+        except (OSError, ValueError) as error:
+            sys.exit(f"cannot resume: {error}")
+        task_dir = saved_task_dir or task_paths(args)[0]
+        ledger = Ledger(run_dir)
+        mode = resume.get("mode", "codex")
+    else:
+        task_dir, repo, task_file = task_paths(args)
+        task = task_file.read_text(encoding="utf-8")
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        run_dir = pathlib.Path(args.out).resolve() / f"{stamp}-{repo.name}"
+        while run_dir.exists():
+            stamp += "b"
+            run_dir = run_dir.with_name(f"{stamp}-{repo.name}")
+        worktree = run_dir / "worktree"
+        prepare(repo, worktree)
+        ledger = Ledger(run_dir)
+        ledger.emit(
+            "config",
+            team={k: v for k, v in cfg.items() if not k.startswith("_")},
+            items=items,
+            repo=str(repo),
+            task_dir=str(task_dir),
+            model=(cfg["model"] or "whatever Codex is configured with"),
+        )
+        ledger.emit("user_input", to="director", chars=len(task), body=task)
+        mode = "dry" if args.dry_run else "codex"
 
     await pul.init(addr=cfg["addr"])
     try:
         mail = await TeamMail.start(run_dir)
-        if args.dry_run:
+        if resume_dir and not mail.durable:
+            sys.exit(
+                "cannot resume: this pulsing build has no durable mailboxes "
+                "(mailbox_state_dir)"
+            )
+        if mode == "dry":
             sessions = ScriptedSessions(worktree, dry_run.script)
         else:
             sessions = CodexSessions(cfg, mail.seed, run_dir, worktree)
         res = await director.run_team(
-            mail, sessions, cfg, task, worktree, ledger, items
+            mail,
+            sessions,
+            cfg,
+            task,
+            worktree,
+            ledger,
+            items,
+            resume=resume,
+            state_path=run_dir / "state.json",
+            mode=mode,
         )
     finally:
         await pul.shutdown()
@@ -186,6 +242,11 @@ def main(argv=None):
         "--dry-run",
         action="store_true",
         help="no model and no Codex: the workers follow a script (the bundled task only)",
+    )
+    run_p.add_argument(
+        "--resume",
+        metavar="RUN_DIR",
+        help="continue the run in RUN_DIR after a crash (needs durable mailboxes)",
     )
     check_p = sub.add_parser(
         "check", help="run a task's acceptance tests on a working tree"

@@ -39,6 +39,21 @@ approval prompt, because nobody can answer one in a one-shot session. The addres
 worker never changes, so a thread of letters is the whole run, and the mailboxes' event
 log reads back as one document with the mailbox replay tool.
 
+## Resuming a killed run
+
+The director writes a checkpoint (`state.json`) at every phase change and sends every
+letter with a deterministic idempotency key; with `mailbox_state_dir` the mailboxes journal
+their state. `python -m write_review run --resume <run>` therefore continues a run that was
+killed: the mailboxes come back with their letters, states, leases, claim tokens and
+idempotency keys, the phase is read from the checkpoint, and a re-sent letter returns the
+one that already exists instead of a copy. A letter a dead worker had claimed keeps its
+lease, so the resumed run sends the successor of that letter and completes the round; the
+superseded letter remains as the record of that attempt.
+
+It covers a process restart, not a power loss, and not a tool side effect twice. On a
+pulsing build without `mailbox_state_dir`, the mailboxes stay in memory and `--resume`
+refuses to start.
+
 ## The model
 
 The director never calls a model. Every worker is a `codex exec` session: `model` in
@@ -50,8 +65,8 @@ setting, so any provider Codex can talk to works.
 That the change is correct, that the reviews are right, or that a side effect happens
 exactly once. One run is one run, not a success rate. A session runs in Codex's sandbox,
 which lets it read the rest of the machine: the writer is told to stay inside the
-repository, but nothing stops a model from looking further. The mailboxes are in memory
-only, with everything that follows from it.
+repository, but nothing stops a model from looking further. Without a mailbox state
+directory the mailboxes are in memory only, with everything that follows from it.
 
 ## Where the home-page replay comes from
 

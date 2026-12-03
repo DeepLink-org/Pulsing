@@ -20,7 +20,7 @@ pytest.importorskip("pulsing.mailbox")
 import pulsing as pul  # noqa: E402
 from pulsing.mailbox import MailboxClient  # noqa: E402
 
-from write_review import __main__, config, director, dry_run, prompts  # noqa: E402
+from write_review import __main__, config, director, dry_run, prompts, run_state  # noqa: E402
 from write_review.checklist import BUILTIN_ITEMS, sanitize_items  # noqa: E402
 from write_review.ledger import Ledger  # noqa: E402
 from write_review.mail import TeamMail  # noqa: E402
@@ -726,3 +726,90 @@ class TestDryRun:
         assert (
             bundled.read_text(encoding="utf-8") == before
         ), "the task is never changed"
+
+
+class TestResume:
+    @pytest.mark.asyncio
+    async def test_a_run_continues_after_the_director_dies(self, tmp_path):
+        """Kill the director while the reviewers hold their letters, then start a new one on
+        the same run directory: the mailboxes come back from their journal and the run
+        finishes, without a second copy of a letter that had already been delivered. A
+        letter the dead worker had claimed stays processing until its lease would run out;
+        the resumed run sends the successor that finishes the round, so each reviewer has
+        at most the superseded letter plus the one that was answered."""
+
+        def script(handle):
+            if handle.role == "writer":
+                (pathlib.Path(handle.worktree) / "intervals" / "merge.py").write_text(
+                    dry_run.FINAL, encoding="utf-8"
+                )
+                return "done"
+            return (0.25, "CLEAN")
+
+        items = [{"name": "logic", "focus": "logic"}, {"name": "edge", "focus": "edge"}]
+        await pul.init()
+        run_dir = tmp_path / "run"
+        run_dir.mkdir()
+        worktree = run_dir / "worktree"
+        prepare(__main__.TASK / "repo", worktree)
+        state_path = run_dir / "state.json"
+        mail = await TeamMail.start(run_dir)
+        if not mail.durable:
+            await pul.shutdown()
+            pytest.skip("this pulsing build has no durable mailboxes")
+        ledger = Ledger(run_dir)
+        running = asyncio.create_task(
+            director.run_team(
+                mail,
+                ScriptedSessions(worktree, script),
+                cfg(max_rounds=1),
+                "TASK",
+                worktree,
+                ledger,
+                items,
+                resume=None,
+                state_path=state_path,
+                mode="dry",
+                log=lambda *_: None,
+            )
+        )
+        for _ in range(500):
+            if any(event[1] == "fanout" for event in ledger.events):
+                break
+            await asyncio.sleep(0.02)
+        assert any(
+            event[1] == "fanout" for event in ledger.events
+        ), "the run never reached the review"
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+        await (
+            pul.shutdown()
+        )  # the process dies: the mailboxes are gone, their journals remain
+
+        await pul.init()  # the next process
+        mail = await TeamMail.start(run_dir)
+        assert mail.durable
+        res = await director.run_team(
+            mail,
+            ScriptedSessions(worktree, script),
+            cfg(max_rounds=1),
+            "TASK",
+            worktree,
+            Ledger(run_dir),
+            items,
+            resume=run_state.read(state_path),
+            state_path=state_path,
+            mode="dry",
+            log=lambda *_: None,
+        )
+        assert res["verdict"] == "clean"
+        assert res["rounds"] == 1
+        assert run_state.read(state_path)["phase"] == "done"
+        for item in items:
+            client = await MailboxClient.connect(f"review_{item['name']}")
+            page = await client.inbox(limit=100)
+            assert page["counts"]["completed"] >= 1
+            assert page["counts"]["unread"] == 0
+            assert len(page["items"]) <= 2
+        await pul.shutdown()
