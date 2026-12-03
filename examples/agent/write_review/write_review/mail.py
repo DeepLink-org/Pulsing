@@ -1,0 +1,89 @@
+"""The director's mailbox, and the roles it creates for the team.
+
+This is the public mailbox API of ``pulsing.mailbox``: the director's process hosts the
+directory, and every worker has its own fixed identity, so the director knows every
+address from the start. A session never needs another worker's address: it answers the
+letter it was sent, and the reply finds the director through the thread.
+"""
+
+from __future__ import annotations
+
+import pathlib
+import time
+import uuid
+
+import pulsing as pul
+from pulsing.mailbox import DIRECTORY_NAME, MailboxClient, MailboxDirectory
+
+from .checklist import review_name
+
+DIRECTOR = "director"
+WRITER = "writer"
+PAGE = 100  # the largest page the inbox listing returns
+DONE = ("completed", "failed")  # the two states a letter never leaves
+
+
+class TeamMail:
+    def __init__(self, directory):
+        self.directory = directory
+        self.client = None
+        self.ledger = None  # set by the director for the run in progress
+
+    @classmethod
+    async def start(cls, run_dir):
+        """Host the mailbox directory on this node and open the director's mailbox.
+        ``pul.init()`` must have been called first."""
+        log = pathlib.Path(run_dir) / "mail" / "director" / "mail-events.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        directory = await MailboxDirectory.spawn(
+            name=DIRECTORY_NAME, event_log=str(log)
+        )
+        mail = cls(directory)
+        mail.client = await MailboxClient.connect(DIRECTOR, register_kind="router")
+        return mail
+
+    async def create_roles(self, items):
+        """A mailbox for the writer and one per review check, the director being their parent."""
+        await self.client.create_role(WRITER, "worker")
+        for item in items:
+            await self.client.create_role(review_name(item), "reviewer")
+
+    @property
+    def seed(self):
+        """The address workers join the network through."""
+        return str(pul.get_system().addr)
+
+    async def send(self, to, subject, body, thread_id):
+        """Mail one letter and return its record. The call returns once the letter is in
+        the recipient's mailbox; the time that takes is what the ledger records."""
+        t0 = time.monotonic()
+        message = await self.client.send(to, subject, body, uuid.uuid4().hex, thread_id)
+        if self.ledger:
+            self.ledger.mail(to, body, (time.monotonic() - t0) * 1000, subject=subject)
+        return message
+
+    async def state(self, role, message_id):
+        """The state of one letter in `role`'s mailbox: unread, read, processing, or done."""
+        return (await self.client.status(role, message_id))["state"]
+
+    async def replies(self, role, thread_id=None, since=0.0):
+        """The letters `role` sent to the director, oldest first, with bodies. Only those
+        of one thread, and those delivered at or after `since` (wall-clock seconds)."""
+        found, offset = [], 0
+        while True:
+            page = await self.client.inbox(limit=PAGE, offset=offset)
+            for item in page["items"]:
+                if item["sender"] != role or item["created_at"] < since:
+                    continue
+                if thread_id is not None and item["thread_id"] != thread_id:
+                    continue
+                found.append(await self.client.read(item["id"]))
+            if len(page["items"]) < PAGE:
+                break
+            offset += PAGE
+        found.sort(key=lambda letter: letter["created_at"])
+        return found
+
+    async def latest_reply(self, role, thread_id=None, since=0.0):
+        letters = await self.replies(role, thread_id, since)
+        return letters[-1] if letters else None

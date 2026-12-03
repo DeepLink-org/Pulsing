@@ -1,0 +1,35 @@
+# A write-review team. Every key is optional; these are the defaults.
+#
+# Which model answers is decided in two places:
+#   1. here: `model` is what every worker is started with (`codex -m <model>`). Leave it
+#      empty to use whatever your Codex is configured with.
+#   2. in Codex's own config.toml: where the model is served. Any provider Codex can talk
+#      to works, including an OpenAI-compatible endpoint:
+#
+#         model = "your-model"
+#         [model_providers.your-endpoint]
+#         name = "Your endpoint"
+#         base_url = "https://your-endpoint.example/v1"
+#         env_key = "YOUR_ENDPOINT_API_KEY"     # read from the environment, never written down
+#         wire_api = "chat"                      # or "responses"
+#
+#      and point `model` at it with `model_provider = "your-endpoint"`.
+
+[team]
+name = "write-review"
+codex = "codex"          # the Codex executable that runs every worker
+model = ""               # empty: whatever Codex is configured with
+addr = "127.0.0.1:0"     # the director's Pulsing node; port 0 picks a free one
+
+max_rounds = 3                     # review rounds before the director gives up
+writer_timeout_secs = 1800         # hard cap for one writer round, reminders included
+reviewer_timeout_secs = 600        # a reviewer silent longer than this is "no reply"
+min_reviews = 1                    # fewer replies than this and a round cannot be judged
+max_reminders = 2                  # reminders to the writer per run
+settle_secs = 60                    # after a reply, how long the worker gets to finish its
+                                    # letter before its session is stopped
+
+# One reviewer per check. "builtin" is the checklist in write_review/checklist.py; a path
+# to a file of [[items]] name = "...", focus = "..." replaces it.
+items = "builtin"
+max_items = 8
