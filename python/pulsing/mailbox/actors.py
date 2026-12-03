@@ -1,13 +1,16 @@
-"""Bounded in-memory agent mailboxes, serially owned by ordinary Pulsing actors."""
+"""Bounded agent mailboxes, serially owned by ordinary Pulsing actors."""
 
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import re
 import time
 import uuid
 from functools import wraps
 from itertools import islice
+from pathlib import Path
 
 import pulsing as pul
 
@@ -70,6 +73,12 @@ def _observed(method):
 class Mailbox:
     """The actor owns RAM state; append-only observations are never recovery input.
 
+    With ``state_dir`` set, every transition is also appended to a journal there and the
+    mailbox rebuilds its state from it on start: letters, their states, leases, claim
+    tokens and idempotency keys come back after the process restarts. The journal covers a
+    process crash, not a power loss (it is flushed, not fsynced), and one live mailbox per
+    state directory is assumed.
+
     Trusted-cluster prototype, not an authentication boundary. Limits reject new
     data rather than silently evicting unread work or forgetting idempotency keys.
     """
@@ -81,6 +90,7 @@ class Mailbox:
         max_bytes: int = 8 * 1024 * 1024,
         event_log: str | None = None,
         instance: str | None = None,
+        state_dir: str | None = None,
     ):
         self._identity = validate_identity(identity)
         if not isinstance(capacity, int) or capacity < 1:
@@ -93,11 +103,69 @@ class Mailbox:
         self._messages: dict[str, dict] = {}
         self._keys: dict[tuple[str, str], str] = {}
         self._counts = dict.fromkeys(STATES, 0)
+        self._journal_path: Path | None = None
+        if state_dir is not None:
+            root = Path(state_dir).expanduser()
+            root.mkdir(parents=True, exist_ok=True)
+            self._journal_path = root / f"{self._identity}.jsonl"
+            self._recover()
         self._events = ActorEvents(event_log, mailbox_name(identity), instance)
         self._events.emit("mailbox.started", capacity=capacity, max_bytes=max_bytes)
 
     def on_stop(self):
         self._events.emit("mailbox.stopped")
+
+    def _recover(self) -> None:
+        """Rebuild the RAM state from the journal. A half-written last line is a crash
+        during an append and is dropped; damage anywhere else is reported."""
+        rows: dict[str, dict] = {}
+        if self._journal_path is not None and self._journal_path.exists():
+            lines = self._journal_path.read_text(encoding="utf-8").splitlines()
+            for number, line in enumerate(lines, 1):
+                if not line.strip():
+                    continue
+                try:
+                    record = json.loads(line)
+                    if record.get("version") != 1:
+                        raise ValueError("unsupported mailbox journal version")
+                    row = record["row"]
+                    if not isinstance(row.get("id"), str):
+                        raise ValueError("journal row has no message id")
+                except (ValueError, KeyError, TypeError) as error:
+                    if number == len(lines):
+                        break
+                    raise ValueError(
+                        f"mailbox journal is damaged at line {number}"
+                    ) from error
+                rows[row["id"]] = row
+        self._messages = rows
+        self._keys = {}
+        self._counts = dict.fromkeys(STATES, 0)
+        self._used_bytes = 0
+        for row in rows.values():
+            self._keys[(row["sender"], row["idempotency_key"])] = row["id"]
+            self._counts[row["state"]] += 1
+            self._used_bytes += self._weight(row)
+        self._compact()
+
+    def _compact(self) -> None:
+        """Rewrite the journal as one line per letter, so it does not grow with reads."""
+        if self._journal_path is None:
+            return
+        temporary = self._journal_path.with_suffix(".jsonl.tmp")
+        with temporary.open("w", encoding="utf-8") as sink:
+            for row in sorted(self._messages.values(), key=lambda r: r["created_at"]):
+                sink.write(json.dumps({"version": 1, "row": row}, ensure_ascii=False))
+                sink.write("\n")
+        os.replace(temporary, self._journal_path)
+
+    def _persist(self, row: dict) -> None:
+        if self._journal_path is None:
+            return
+        with self._journal_path.open("a", encoding="utf-8") as sink:
+            sink.write(json.dumps({"version": 1, "row": row}, ensure_ascii=False))
+            sink.write("\n")
+            sink.flush()
 
     def _row(self, message_id: str) -> dict:
         _text(message_id, "message_id", 128)
@@ -156,8 +224,10 @@ class Mailbox:
                 },
             }
         )
-        # A failed log append is visible and does not publish a RAM transition.
-        # This is not a distributed transaction or a crash-recovery protocol.
+        # A failed journal or log append is visible and does not publish a RAM transition.
+        # The journal (when there is one) is the recovery input; the events are the
+        # observation stream and are never read back by a mailbox.
+        self._persist(row)
         self._events.emit(event, **fields)
         if previous is not None:
             self._counts[previous["state"]] -= 1
@@ -341,9 +411,19 @@ class Mailbox:
 
 @pul.remote
 class MailboxDirectory:
-    """Volatile role/agent registry; all owned mailboxes live on this node."""
+    """Volatile role/agent registry; all owned mailboxes live on this node.
 
-    def __init__(self, namespace: str | None = None, event_log: str | None = None):
+    With ``mailbox_state_dir`` set, each mailbox journals its state there (one file per
+    identity) and rebuilds it when the directory registers the identity again after a
+    restart. The registry itself is still rebuilt by whoever creates the roles.
+    """
+
+    def __init__(
+        self,
+        namespace: str | None = None,
+        event_log: str | None = None,
+        mailbox_state_dir: str | None = None,
+    ):
         if namespace is not None:
             validate_identity(namespace)
             if len(namespace) > 24 or "." in namespace:
@@ -352,6 +432,7 @@ class MailboxDirectory:
                 )
         self._namespace = namespace
         self._event_log = event_log
+        self._mailbox_state_dir = mailbox_state_dir
         self._roles: dict[str, dict] = {}
         self._agents: dict[str, str] = {}
         name = f"mail/instances/{namespace}" if namespace else DIRECTORY_NAME
@@ -382,6 +463,7 @@ class MailboxDirectory:
             identity,
             event_log=self._event_log,
             instance=self._namespace,
+            state_dir=self._mailbox_state_dir,
             name=mailbox_name(identity),
         )
         self._events.emit("role.registered", role=role)
