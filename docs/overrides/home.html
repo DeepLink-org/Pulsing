@@ -872,6 +872,7 @@
               <div><dt>{{ "账本审计" if zh else "Log audit" }}</dt><dd><span class="num">30</span> {{ "项通过，1 项未过（缺一张示意图文件）" if zh else "checks passed; one did not (a diagram file was missing)" }}</dd></div>
               <div><dt>{{ "设置" if zh else "Setup" }}</dt><dd>{{ "模型 deepseek-v4.1-flash；任务 pylint-5859；单机" if zh else "model deepseek-v4.1-flash; task pylint-5859; one machine" }}</dd></div>
               <div><dt>{{ "开源版" if zh else "The open version" }}</dt><dd>{{ "在公开任务上跑了两次，都是 1 轮、8 项全 CLEAN，验收测试 7/7：256 秒和 387 秒" if zh else "run twice on the public task: clean in one round both times, acceptance tests 7/7, in 256 s and 387 s" }}</dd></div>
+              <div><dt>{{ "崩溃续跑" if zh else "After a crash" }}</dt><dd>{{ "审查阶段 kill -9 调度方，再用同一个运行目录续跑：8 位审查员 7 位 CLEAN（1 位未回信），验收 7/7，从起跑到结束约 10 分钟" if zh else "SIGKILL on the director in the middle of the review round, then a resume from the same run directory: 7 of 8 reviewers CLEAN (the eighth never replied), acceptance tests 7/7, about ten minutes from start to finish" }}</dd></div>
             </dl>
             <a class="more" href="#pl-replay">{{ "回放用的就是这份账本" if zh else "The replay above runs on this run's log" }} ↑</a>
             <p class="pl-note">{{ "调度程序、审查清单和提示词：" if zh else "The coordinator, the checklist and the prompts: " }}<a class="pl-link" href="design/write-review-team/">{{ "写审团队" if zh else "write-review team" }}</a></p>
@@ -954,7 +955,7 @@
           <p>{{ "这些是当前版本的真实情况，写在这里省得你踩坑。" if zh else "This is the honest state of the current version, so you do not find out the hard way." }}</p>
         </div>
         <div class="pl-limits pl-stagger">
-          <div class="pl-limit"><b>{{ "信箱只在内存里" if zh else "Mailboxes live in memory" }}</b>{{ "进程一重启，信、状态、租约和幂等键都没了。事件日志只能用来离线回放，不能用来恢复。" if zh else "When the process restarts, the letters, state, leases and idempotency keys are gone. The event log is for offline replay, not recovery." }}</div>
+          <div class="pl-limit"><b>{{ "信箱默认在内存里" if zh else "Mailboxes are in memory by default" }}</b>{{ "没有状态目录时，进程一重启，信、状态、租约和幂等键都没了。打开状态目录后信箱能扛住进程崩溃，但覆盖不了断电；仍然没有跨机器复制和高可用。" if zh else "Without a state directory a restart loses the letters, their states, leases and idempotency keys. A state directory makes a mailbox recover after a process crash, but not after a power loss; there is still no cross-machine replication or HA." }}</div>
           <div class="pl-limit"><b>{{ "没有跨机器复制和高可用" if zh else "No cross-machine replication or HA" }}</b>{{ "一台机器停了，上面的信箱一起停。" if zh else "When a machine stops, the mailboxes on it stop with it." }}</div>
           <div class="pl-limit"><b>{{ "只适合可信的本机或私有集群" if zh else "Trusted machines and private clusters only" }}</b>{{ "MCP 的身份绑定是防误用，不是认证。不要把端口暴露到公网，不要用信件传递密钥。" if zh else "The MCP identity binding prevents mistakes; it is not authentication. Keep the ports off the public internet and never put secrets in a letter." }}</div>
           <div class="pl-limit"><b>{{ "不承诺副作用恰好一次" if zh else "No exactly-once for side effects" }}</b>{{ "agent 在执行工具后崩溃，接手的一方要先核对已经发生的副作用，再继续。" if zh else "If an agent crashes after running a tool, whoever takes over must check what already happened before going on." }}</div>
@@ -1036,7 +1037,7 @@ SEED=10.0.0.10:8100 pulsing -- codex</code></pre>
           </details>
           <details>
             <summary>{{ "信箱协作是正式产品吗？" if zh else "Is the mailbox layer a finished product?" }}</summary>
-            <p>{{ "不是，它是可信本机或私有集群里的原型。信箱只在内存里，没有重启恢复、跨机器复制和高可用，也没有身份认证。上面“先说清楚边界”一节列了全部限制。" if zh else "No. It is a prototype for trusted machines and private clusters. Mailboxes are in memory only, with no recovery after restart, no cross-machine replication or HA, and no authentication. The limits section above lists all of it." }}</p>
+            <p>{{ "不是，它是可信本机或私有集群里的原型。信箱默认只在内存里；打开状态目录后能扛住进程崩溃，但没有跨机器复制和高可用，也没有身份认证。上面“先说清楚边界”一节列了全部限制。" if zh else "No. It is a prototype for trusted machines and private clusters. Mailboxes are in memory by default; a state directory lets them survive a process crash, but there is no cross-machine replication or HA, and no authentication. The limits section above lists all of it." }}</p>
           </details>
         </div>
         </div>
