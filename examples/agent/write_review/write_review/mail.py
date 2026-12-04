@@ -19,6 +19,7 @@ from .checklist import review_name
 
 DIRECTOR = "director"
 WRITER = "writer"
+PLANNER = "planner"
 PAGE = 100  # the largest page the inbox listing returns
 DONE = ("completed", "failed")  # the two states a letter never leaves
 
@@ -28,6 +29,7 @@ class TeamMail:
         self.directory = directory
         self.client = None
         self.ledger = None  # set by the director for the run in progress
+        self.budget = None  # set by the director; every letter is counted against it
         self.durable = False  # mailboxes journal their state under run_dir/mailboxes
 
     @classmethod
@@ -57,9 +59,12 @@ class TeamMail:
         mail.client = await MailboxClient.connect(DIRECTOR, register_kind="router")
         return mail
 
-    async def create_roles(self, items):
-        """A mailbox for the writer and one per review check, the director being their parent."""
+    async def create_roles(self, items, plan=False):
+        """A mailbox for the writer, the planner when there is a planning gate, and one
+        per review check, the director being their parent."""
         await self.client.create_role(WRITER, "worker")
+        if plan:
+            await self.client.create_role(PLANNER, "worker")
         for item in items:
             await self.client.create_role(review_name(item), "reviewer")
 
@@ -73,6 +78,8 @@ class TeamMail:
         the recipient's mailbox; the time that takes is what the ledger records. With
         `key`, sending the same letter again returns the original instead of a second
         one: that is what makes a resumed run safe to repeat."""
+        if self.budget is not None:
+            self.budget.spend_letter()
         t0 = time.monotonic()
         message = await self.client.send(
             to, subject, body, key or uuid.uuid4().hex, thread_id

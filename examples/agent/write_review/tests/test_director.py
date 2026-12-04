@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import pathlib
@@ -92,12 +93,31 @@ async def team(tmp_path):
     await pul.shutdown()
 
 
-async def drive(mail, tmp_path, script, items=ITEMS, sessions=None, **over):
+async def drive(
+    mail,
+    tmp_path,
+    script,
+    items=ITEMS,
+    sessions=None,
+    run_dir=None,
+    task_dir=None,
+    acceptance_runner=None,
+    **over,
+):
     worktree = prepare(source(tmp_path), tmp_path / "worktree")
     sessions = sessions or ScriptedSessions(worktree, script)
     ledger = Ledger(tmp_path / "run")
     res = await director.run_team(
-        mail, sessions, cfg(**over), "TASK", worktree, ledger, items
+        mail,
+        sessions,
+        cfg(**over),
+        "TASK",
+        worktree,
+        ledger,
+        items,
+        run_dir=run_dir or (tmp_path / "run"),
+        task_dir=task_dir,
+        acceptance_runner=acceptance_runner,
     )
     assert not any(s.running for s in sessions.all), "every session must be stopped"
     assert res["workers_stopped"] is True
@@ -531,6 +551,8 @@ class TestUnits:
     def test_config_defaults_and_validation(self, tmp_path):
         base = config.load(None)
         assert (base["max_rounds"], base["model"], base["items"]) == (3, "", "builtin")
+        assert (base["run_budget_secs"], base["max_letters"]) == (0.0, 0)
+        assert (base["plan_required"], base["acceptance_required"]) == (False, False)
         assert [item["name"] for item in config.items_of(base)] == [
             "relevance",
             "tests",
@@ -557,6 +579,9 @@ class TestUnits:
             "[team]\naddr = 'not an address'\n",
             "[team]\nmax_rounds = 0\n",
             "[team]\nwriter_timeout_secs = 0\n",
+            "[team]\nrun_budget_secs = -1\n",
+            "[team]\nplan_min_chars = 0\n",
+            "[team]\nplan_required = 'yes'\n",
         ):
             path.write_text(text, encoding="utf-8")
             with pytest.raises(ValueError):
@@ -716,6 +741,8 @@ class TestDryRun:
         assert (res["acceptance"]["passed"], res["acceptance"]["failed"]) == (7, 0)
         run_dir = pathlib.Path(res["run_dir"])
         assert (run_dir / "result.json").exists()
+        assert not (run_dir / "plan.md").exists(), "planning is off by default"
+        assert res["budget"]["letters"] > 0
         assert (
             (run_dir / "patch.diff")
             .read_text(encoding="utf-8")
@@ -726,6 +753,34 @@ class TestDryRun:
         assert (
             bundled.read_text(encoding="utf-8") == before
         ), "the task is never changed"
+
+    @pytest.mark.asyncio
+    async def test_the_planning_gate_without_a_model(self, tmp_path):
+        """The same command with plan_required: a scripted planner writes plan.md, the
+        writer gets it, and the gate is visible in the ledger."""
+        plan_toml = tmp_path / "plan.toml"
+        plan_toml.write_text(
+            "[team]\nplan_required = true\nplan_min_chars = 100\n", encoding="utf-8"
+        )
+        args = argparse.Namespace(
+            task=None,
+            repo=None,
+            task_file=None,
+            config=str(plan_toml),
+            out=str(tmp_path / "out"),
+            model=None,
+            addr=None,
+            check=True,
+            dry_run=True,
+        )
+        res = await __main__.run(args)
+        assert res["verdict"] == "clean"
+        assert res["plan"]["chars"] >= 100
+        run_dir = pathlib.Path(res["run_dir"])
+        plan = (run_dir / "plan.md").read_text(encoding="utf-8")
+        assert res["plan"]["sha"] == hashlib.sha256(plan.encode()).hexdigest()[:16]
+        assert plan.strip() == dry_run.PLAN.strip()
+        assert res["acceptance"]["passed"] == 7
 
 
 class TestResume:
@@ -813,3 +868,180 @@ class TestResume:
             assert page["counts"]["unread"] == 0
             assert len(page["items"]) <= 2
         await pul.shutdown()
+
+
+PLAN = "1. Read x.py and change a.\n2. Verify the new value.\n" * 4
+
+
+def acceptance_result(
+    exit_code=0, passed=7, failed=0, errors=0, timed_out=False, tail="ok"
+):
+    return {
+        "command": "pytest -q",
+        "passed": passed,
+        "failed": failed,
+        "errors": errors,
+        "exit_code": exit_code,
+        "timed_out": timed_out,
+        "seconds": 0.1,
+        "output_sha": "0" * 16,
+        "output_tail": tail,
+    }
+
+
+def acceptance_script(*results):
+    """A fake acceptance runner: each call takes the next result, the last one repeats."""
+    calls = {"n": 0}
+
+    async def runner(task_dir, worktree, cfg, *, timeout=None):
+        result = results[min(calls["n"], len(results) - 1)]
+        calls["n"] += 1
+        return None if result is None else dict(result)
+
+    return runner, calls
+
+
+class TestPlanGate:
+    @pytest.mark.asyncio
+    async def test_a_plan_is_written_before_the_writer_starts(self, team, tmp_path):
+        def script(handle):
+            if handle.role == "planner":
+                return PLAN
+            if handle.role == "writer":
+                change(handle.worktree, "a = 2\n")
+                return "done"
+            return "CLEAN"
+
+        res, ledger, _ = await drive(
+            team, tmp_path, script, plan_required=True, plan_min_chars=100
+        )
+        assert (res["verdict"], res["plan"]["chars"]) == ("clean", len(PLAN.strip()))
+        artifact = (tmp_path / "run" / "plan.md").read_text(encoding="utf-8")
+        assert artifact == PLAN.strip() + "\n"
+        assert res["plan"]["sha"] == hashlib.sha256(artifact.encode()).hexdigest()[:16]
+        assert await letters_to("writer") == [
+            prompts.writer_letter("TASK", PLAN.strip())
+        ]
+        assert await letters_to("planner") == [prompts.plan_letter("TASK")]
+        ops = [e["op"] for e in events(ledger) if e["ev"] == "op"]
+        assert ops[:3] == ["team", "plan", "fanout"]
+
+    @pytest.mark.asyncio
+    async def test_no_plan_means_no_writer(self, team, tmp_path):
+        def script(handle):
+            return EMPTY if handle.role == "planner" else "CLEAN"
+
+        res, ledger, _ = await drive(
+            team, tmp_path, script, plan_required=True, plan_min_chars=10
+        )
+        assert res["verdict"] == "plan_missing"
+        assert await letters_to("writer") == []
+        assert [e for e in events(ledger) if e.get("op") == "plan_missing"]
+
+
+class TestBudget:
+    @pytest.mark.asyncio
+    async def test_the_wall_clock_budget_stops_the_run(self, team, tmp_path):
+        def script(handle):
+            if handle.role == "writer":
+                return (0.5, acting_writer(handle))
+            return "CLEAN"
+
+        res, ledger, _ = await drive(
+            team,
+            tmp_path,
+            script,
+            run_budget_secs=0.2,
+            writer_timeout_secs=5.0,
+        )
+        assert res["verdict"] == "budget_exhausted"
+        assert res["wall_s"] < 1.5
+        assert res["budget"]["letters"] >= 1
+        assert any(e.get("op") == "budget_exhausted" for e in events(ledger))
+
+    @pytest.mark.asyncio
+    async def test_the_letter_budget_stops_before_the_next_letter(self, team, tmp_path):
+        res, _, _ = await drive(team, tmp_path, all_say("CLEAN"), max_letters=1)
+        assert res["verdict"] == "budget_exhausted"
+        assert res["budget"]["letters"] == 1
+        assert await letters_to("writer") == ["TASK"]
+        assert await letters_to("review_logic") == []
+
+
+class TestAcceptanceGate:
+    @pytest.mark.asyncio
+    async def test_a_clean_round_needs_the_acceptance_command(self, team, tmp_path):
+        runner, calls = acceptance_script(acceptance_result())
+        res, ledger, _ = await drive(
+            team, tmp_path, all_say("CLEAN"), acceptance_runner=runner
+        )
+        assert res["verdict"] == "clean"
+        assert calls["n"] == 1
+        assert res["acceptance"]["passed"] == 7
+        assert res["round_log"][0]["acceptance"]["exit_code"] == 0
+        assert any(e.get("op") == "acceptance" for e in events(ledger))
+
+    @pytest.mark.asyncio
+    async def test_a_failed_acceptance_sends_the_output_back(self, team, tmp_path):
+        failed = acceptance_result(
+            exit_code=1, passed=6, failed=1, tail="FAILED x.py: assert 1 == 2"
+        )
+        runner, calls = acceptance_script(failed, acceptance_result())
+        res, _, _ = await drive(
+            team,
+            tmp_path,
+            all_say("CLEAN"),
+            acceptance_runner=runner,
+            max_rounds=2,
+        )
+        assert (res["verdict"], res["rounds"]) == ("clean", 2)
+        assert calls["n"] == 2
+        writer = await letters_to("writer")
+        assert len(writer) == 2
+        assert "Acceptance check (round 1) exited 1" in writer[1]
+        assert "assert 1 == 2" in writer[1]
+
+    @pytest.mark.asyncio
+    async def test_a_failed_acceptance_after_the_last_round_is_the_verdict(
+        self, team, tmp_path
+    ):
+        failed = acceptance_result(exit_code=1, failed=1, tail="still failing")
+        runner, calls = acceptance_script(failed)
+        res, _, _ = await drive(
+            team,
+            tmp_path,
+            all_say("CLEAN"),
+            acceptance_runner=runner,
+            max_rounds=2,
+        )
+        assert (res["verdict"], res["rounds"], calls["n"]) == (
+            "acceptance_failed",
+            2,
+            2,
+        )
+
+    @pytest.mark.asyncio
+    async def test_acceptance_required_without_a_check_is_a_failure(
+        self, team, tmp_path
+    ):
+        async def nothing(task_dir, worktree, cfg, *, timeout=None):
+            return None
+
+        res, _, _ = await drive(
+            team,
+            tmp_path,
+            all_say("CLEAN"),
+            acceptance_runner=nothing,
+            acceptance_required=True,
+        )
+        assert res["verdict"] == "acceptance_missing"
+
+
+def test_the_plan_artifact_is_checked_against_its_hash(tmp_path):
+    path = tmp_path / "plan.md"
+    path.write_text("a plan\n", encoding="utf-8")
+    plan = {"sha": hashlib.sha256(b"a plan\n").hexdigest()[:16], "path": "plan.md"}
+    assert director._plan_text(tmp_path, plan) == "a plan\n"
+    path.write_text("changed\n", encoding="utf-8")
+    with pytest.raises(director.WorkerFailed, match="changed"):
+        director._plan_text(tmp_path, plan)

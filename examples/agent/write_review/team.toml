@@ -29,6 +29,23 @@ max_reminders = 2                  # reminders to the writer per run
 settle_secs = 60                    # after a reply, how long the worker gets to finish its
                                     # letter before its session is stopped
 
+# The whole run's budget. 0 means no budget. Both are checked before a letter is sent,
+# and every wait is cut to what is left.
+run_budget_secs = 0                 # wall-clock cap for the run, in seconds
+max_letters = 0                     # letters the director may send
+
+# A planning gate. When true, the planner writes a plan first and the writer does not
+# start without it; the plan is saved as plan.md and its hash is in the ledger.
+plan_required = false
+plan_min_chars = 200
+
+# Acceptance is the arbiter: the task's own tests, or this command, run by code on the
+# writer's working tree after a review round comes back clean. If the task has an
+# acceptance/ directory and no command is set, that directory is used.
+acceptance_command = ""
+acceptance_timeout_secs = 900
+acceptance_required = false         # true: a task with no acceptance check fails
+
 # One reviewer per check. "builtin" is the checklist in write_review/checklist.py; a path
 # to a file of [[items]] name = "...", focus = "..." replaces it.
 items = "builtin"

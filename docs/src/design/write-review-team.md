@@ -22,13 +22,45 @@ It runs with any model the Codex CLI can reach.
    a change it never made, and a reviewer cannot tell that from a real one.
 4. The director mails the same change to every reviewer, verbatim, and starts one session
    per reviewer, in a read-only sandbox.
-5. All `CLEAN`: the run ends. Any `NEEDS_FIX`: the director sends every review back to the
-   writer, verbatim and labelled, and the next round begins. At most `max_rounds`.
+5. All `CLEAN`: the acceptance command runs on the same working tree, and its exit code is
+   the verdict. A failure is sent back to the writer like a review, within `max_rounds`.
+   Any `NEEDS_FIX`: the director sends every review back to the writer, verbatim and
+   labelled, and the next round begins. At most `max_rounds`.
 
 Every wait is a bounded wait on something that happens: a reply in a mailbox, the end of
 a session, a timeout. Nothing polls a model and nothing can deadlock. No review starts
 before a real change exists; no send-back goes out before every reviewer has answered,
 ended or timed out; every session is stopped before the run returns.
+
+## Gates, not suggestions
+
+Three things are enforced by code rather than asked for in a prompt.
+
+**The plan gate.** With `plan_required`, the director creates a `planner` mailbox and
+sends it the task before the writer exists. The planner is read-only and answers with a
+plan; the director trims it, refuses anything shorter than `plan_min_chars`, writes it to
+`plan.md`, records `sha256[:16]` in the ledger, and only then sends the writer the task
+with the plan attached. A resume checks the hash of the file, not the reply. Without a
+plan the verdict is `plan_missing` and no writer session starts.
+
+**The budget.** `run_budget_secs` and `max_letters` cap the whole run; 0 means no cap.
+The budget is checked before every letter, and every wait is cut to what is left, so a
+slow worker cannot run past the deadline. A run that hits it stops all sessions and
+reports `budget_exhausted`. It is wall-clock and letters, not tokens: a session's JSON
+output is not parsed for usage.
+
+**Acceptance is the arbiter.** After a review round is all `CLEAN`, the task's
+`acceptance/` directory (or `acceptance_command`) runs on the writer's working tree.
+Exit 0 and no timeout is `clean`; anything else is sent back to the writer with the
+output tail, within `max_rounds`, and after the last round it is `acceptance_failed`.
+`acceptance_required` makes a task with no acceptance check fail as
+`acceptance_missing`. The round entry, `result.json` and the ledger all carry the exit
+code, the duration and the hash of the output.
+
+The three artifacts a run leaves are named by hash in the ledger: the patch
+(`sha256[:16]` of `git diff HEAD`), the plan (`sha256[:16]` of `plan.md`) and the
+acceptance output. A reviewer never reads the writer's description of the change; a
+verdict never rests on a model's claim that the tests pass.
 
 ## Workers and mailboxes
 
@@ -65,8 +97,9 @@ setting, so any provider Codex can talk to works.
 That the change is correct, that the reviews are right, or that a side effect happens
 exactly once. One run is one run, not a success rate. A session runs in Codex's sandbox,
 which lets it read the rest of the machine: the writer is told to stay inside the
-repository, but nothing stops a model from looking further. Without a mailbox state
-directory the mailboxes are in memory only, with everything that follows from it.
+repository, but nothing stops a model from looking further. The budget is wall-clock and
+letters, not tokens. Without a mailbox state directory the mailboxes are in memory only,
+with everything that follows from it.
 
 ## Where the home-page replay comes from
 

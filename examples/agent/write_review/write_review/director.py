@@ -12,18 +12,25 @@ letters already delivered (and carries on) or sends them again without creating 
 copy. A letter a dead worker had claimed cannot be claimed again until its lease runs out,
 so the resumed run sends the next attempt of that letter and leaves the old one in the
 mailbox's records, named in the ledger, instead of pretending it never happened.
+
+Three things are gates rather than suggestions: a plan has to exist before the writer
+starts (when the team asks for it), the whole run has a wall-clock and letter budget, and
+the final verdict is the acceptance command's exit code, not a reviewer's opinion.
 """
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
+import pathlib
 import time
 import uuid
 
 from . import prompts, run_state
+from .budget import Budget, BudgetExhausted
 from .checklist import review_name
-from .mail import DONE, WRITER
+from .mail import DONE, PLANNER, WRITER
 from .worktree import export_diff
 
 
@@ -37,6 +44,36 @@ def letter_key(thread_id, role, subject, after=""):
     instead of adding a second one."""
     raw = f"{thread_id}|{role}|{subject}|{after}".encode()
     return hashlib.sha256(raw).hexdigest()[:40]
+
+
+def _write_plan(root, text):
+    """Write the plan the gate accepted. The file, not the reply, is the artifact: its
+    hash goes into the checkpoint and the ledger."""
+    path = pathlib.Path(root) / "plan.md"
+    temporary = path.with_suffix(".md.tmp")
+    with temporary.open("w", encoding="utf-8") as sink:
+        sink.write(text)
+        sink.flush()
+        os.fsync(sink.fileno())
+    os.replace(temporary, path)
+    return path, hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def _plan_text(root, plan):
+    """The plan on disk, checked against the hash the checkpoint accepted."""
+    path = pathlib.Path(root) / plan.get("path", "plan.md")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise WorkerFailed(f"the plan artifact is gone: {error}") from error
+    if hashlib.sha256(text.encode()).hexdigest()[:16] != plan.get("sha"):
+        raise WorkerFailed("the plan artifact changed since the gate accepted it")
+    return text
+
+
+def _budget_spent(budget):
+    remaining = budget.remaining()
+    return remaining is not None and remaining <= 0
 
 
 async def observe(
@@ -119,7 +156,9 @@ async def _ensure_letter(mail, role, subject, body, thread_id, previous):
     return letter["id"], letter["state"]
 
 
-async def wait_patch(mail, sessions, cfg, worktree, first, thread_id, res, ledger, tag):
+async def wait_patch(
+    mail, sessions, cfg, worktree, first, thread_id, res, ledger, tag, budget
+):
     """The change of this round, or None (cap reached, or the writer kept ending
     sessions without a change past max_reminders).
 
@@ -133,7 +172,9 @@ async def wait_patch(mail, sessions, cfg, worktree, first, thread_id, res, ledge
     n = 0
     previous = None
     while True:
-        remaining = cfg["writer_timeout_secs"] - (time.monotonic() - t_round)
+        remaining = budget.timeout(
+            cfg["writer_timeout_secs"] - (time.monotonic() - t_round)
+        )
         if remaining <= 0:
             res["writer_state"] = "timeout"
             return None
@@ -166,6 +207,8 @@ async def wait_patch(mail, sessions, cfg, worktree, first, thread_id, res, ledge
             )
             session.outcome = outcome
             res["sessions"].append(session.record())
+            if outcome == "timeout" and _budget_spent(budget):
+                raise BudgetExhausted("wall-clock budget is spent")
             if outcome == "replied":
                 diff = export_diff(worktree)
                 if diff and diff.strip():
@@ -202,6 +245,7 @@ async def review_round(
     ledger,
     log,
     previous=None,
+    budget=None,
 ):
     """One review round. The change goes to every reviewer by code, then one fresh
     session is started per reviewer; the round is over when every session has replied,
@@ -229,6 +273,11 @@ async def review_round(
     for role, item in zip(roles, items):
         if await mail.state(role, letters[role]) not in DONE:
             live.append((role, item))
+    if budget is not None:
+        budget.check()
+        review_timeout = budget.timeout(cfg["reviewer_timeout_secs"])
+    else:
+        review_timeout = cfg["reviewer_timeout_secs"]
     started = await asyncio.gather(
         *(
             _start(
@@ -260,7 +309,7 @@ async def review_round(
                     session,
                     letters[role],
                     thread_id,
-                    cfg["reviewer_timeout_secs"],
+                    review_timeout,
                     cfg,
                     ledger,
                     reply_to=letters[role],
@@ -272,6 +321,8 @@ async def review_round(
     for role, outcome in outcomes:
         running[role].outcome = outcome
         res["sessions"].append(running[role].record())
+    if budget is not None and _budget_spent(budget):
+        raise BudgetExhausted("wall-clock budget is spent")
     replies = {}
     for role in roles:
         found = await mail.replies_to(role, letters[role], thread_id)
@@ -315,11 +366,30 @@ async def run_team(
     resume=None,
     state_path=None,
     mode="codex",
+    run_dir=None,
+    task_dir=None,
+    acceptance_runner=None,
 ):
     """Drive one write-review run, from the start or from a checkpoint. Every session is
-    stopped before returning, whatever happens."""
+    stopped before returning, whatever happens.
+
+    `acceptance_runner` is the async callable that runs the acceptance command; without
+    it (as in most unit tests) the acceptance gate is skipped. `run_dir` is where plan.md
+    goes; when it is not given, the parent of `state_path` is used."""
     t0 = time.monotonic()
     state = resume or {}
+    root = (
+        pathlib.Path(run_dir)
+        if run_dir is not None
+        else (pathlib.Path(state_path).parent if state_path else None)
+    )
+    if cfg.get("plan_required") and root is None:
+        raise ValueError("plan_required needs a run directory (run_dir or state_path)")
+    budget = Budget(
+        cfg.get("run_budget_secs", 0),
+        cfg.get("max_letters", 0),
+        started=t0,
+    )
     thread_id = state.get("thread_id") or uuid.uuid4().hex
     phase = state.get("phase", "team")
     round_no = state.get("round_no", 1)
@@ -336,7 +406,14 @@ async def run_team(
         "items": items,
         "sessions": [],
     }
+    res.setdefault("plan", None)
+    res.setdefault("acceptance", None)
+    res.setdefault("budget", None)
+    # Letters already sent before a crash still count against the letter budget. The
+    # wall clock starts again: the downtime of a killed process is not work.
+    budget.letters = int((res.get("budget") or {}).get("letters", 0))
     mail.ledger = ledger  # the letters of this run go into its ledger
+    mail.budget = budget  # every send is counted against the run's budget
 
     def save():
         if state_path:
@@ -359,13 +436,83 @@ async def run_team(
         # The directory's role registry is volatile: a resumed run must register the
         # roles again, which is also what makes the directory spawn the mailboxes and
         # let them recover from their journals.
-        await mail.create_roles(items)
+        await mail.create_roles(items, plan=cfg.get("plan_required", False))
         if phase == "team":
-            ledger.op("team", workers=[WRITER, *reviewers], items=items)
-            letter = ["task", task]
-            phase = "writer"
+            workers = [WRITER, *reviewers]
+            if cfg.get("plan_required"):
+                workers.append(PLANNER)
+            ledger.op("team", workers=workers, items=items)
+            if cfg.get("plan_required"):
+                letter = ["plan", prompts.plan_letter(task)]
+                phase = "plan"
+            else:
+                letter = ["task", task]
+                phase = "writer"
             save()
         while True:
+            if phase == "plan":
+                plan = res.get("plan")
+                if plan:
+                    letter = [
+                        "task",
+                        prompts.writer_letter(task, _plan_text(root, plan)),
+                    ]
+                    phase = "writer"
+                    save()
+                else:
+                    t_plan = time.monotonic()
+                    subject, body = letter
+                    letter_id, state_ = await _ensure_letter(
+                        mail, PLANNER, subject, body, thread_id, None
+                    )
+                    if state_ not in DONE:
+                        session = await _start(
+                            sessions, PLANNER, prompts.PLANNER, True, "plan"
+                        )
+                        outcome = await observe(
+                            mail,
+                            session,
+                            letter_id,
+                            thread_id,
+                            budget.timeout(cfg["writer_timeout_secs"]),
+                            cfg,
+                            ledger,
+                            reply_to=letter_id,
+                        )
+                        session.outcome = outcome
+                        res["sessions"].append(session.record())
+                        if outcome == "timeout" and _budget_spent(budget):
+                            raise BudgetExhausted("wall-clock budget is spent")
+                    found = await mail.replies_to(PLANNER, letter_id, thread_id)
+                    reply = found[-1]["body"] if found else ""
+                    text = (reply or "").strip()
+                    if len(text) < cfg["plan_min_chars"]:
+                        res["verdict"] = "plan_missing"
+                        res["error"] = (
+                            f"the planner returned {len(text)} characters; "
+                            f"the gate needs {cfg['plan_min_chars']}"
+                        )
+                        ledger.op("plan_missing", role=PLANNER, chars=len(text))
+                        phase = "done"
+                        save()
+                        break
+                    artifact = text + "\n"
+                    _path, plan_sha = _write_plan(root, artifact)
+                    res["plan"] = {
+                        "sha": plan_sha,
+                        "chars": len(text),
+                        "path": "plan.md",
+                    }
+                    ledger.op(
+                        "plan",
+                        role=PLANNER,
+                        sha=plan_sha,
+                        chars=len(text),
+                        seconds=round(time.monotonic() - t_plan, 1),
+                    )
+                    letter = ["task", prompts.writer_letter(task, text)]
+                    phase = "writer"
+                    save()
             if phase == "writer":
                 res["rounds"] = round_no
                 if len(res["round_log"]) < round_no:
@@ -384,6 +531,7 @@ async def run_team(
                     res,
                     ledger,
                     f"r{round_no}",
+                    budget,
                 )
                 entry["writer"] = res.get("writer_state")
                 if diff is None:
@@ -413,6 +561,7 @@ async def run_team(
                     ledger,
                     log,
                     previous=entry.get("letters"),
+                    budget=budget,
                 )
                 entry.update(record)
                 phase = "decide"
@@ -426,38 +575,102 @@ async def run_team(
                     save()
                     break
                 if not any(v == "NEEDS_FIX" for v in verdicts.values()):
-                    res["verdict"] = (
-                        "clean"
-                        if all(v == "CLEAN" for v in verdicts.values())
-                        else "unclear"
+                    if any(v != "CLEAN" for v in verdicts.values()):
+                        res["verdict"] = "unclear"
+                        phase = "done"
+                        save()
+                        break
+                    accept = None
+                    if acceptance_runner is not None:
+                        accept = await acceptance_runner(
+                            task_dir,
+                            worktree,
+                            cfg,
+                            timeout=budget.timeout(cfg["acceptance_timeout_secs"]),
+                        )
+                        entry["acceptance"] = accept
+                        res["acceptance"] = accept
+                        ledger.op(
+                            "acceptance",
+                            round=round_no,
+                            patch_sha=entry.get("patch_sha", patch_sha),
+                            exit_code=(accept or {}).get("exit_code"),
+                            passed=(accept or {}).get("passed"),
+                            failed=(accept or {}).get("failed"),
+                            errors=(accept or {}).get("errors"),
+                            timed_out=(accept or {}).get("timed_out"),
+                            output_sha=(accept or {}).get("output_sha"),
+                            seconds=(accept or {}).get("seconds"),
+                        )
+                    if accept is None:
+                        if cfg["acceptance_required"]:
+                            res["verdict"] = "acceptance_missing"
+                            phase = "done"
+                            save()
+                            break
+                        res["verdict"] = "clean"
+                        phase = "done"
+                        save()
+                        break
+                    if accept.get("timed_out") and _budget_spent(budget):
+                        raise BudgetExhausted("wall-clock budget is spent")
+                    if accept.get("exit_code") == 0 and not accept.get("timed_out"):
+                        res["verdict"] = "clean"
+                        phase = "done"
+                        save()
+                        break
+                    if round_no == cfg["max_rounds"]:
+                        res["verdict"] = "acceptance_failed"
+                        phase = "done"
+                        save()
+                        break
+                    letter = [
+                        f"acceptance (round {round_no})",
+                        prompts.acceptance_sendback(round_no, accept),
+                    ]
+                    ledger.op(
+                        "sendback",
+                        to=WRITER,
+                        round=round_no,
+                        reason="acceptance",
+                        exit_code=accept.get("exit_code"),
                     )
-                    phase = "done"
+                    round_no += 1
+                    phase = "writer"
                     save()
-                    break
-                if round_no == cfg["max_rounds"]:
-                    res["verdict"] = "needs_fix_unresolved"
-                    phase = "done"
+                else:
+                    if round_no == cfg["max_rounds"]:
+                        res["verdict"] = "needs_fix_unresolved"
+                        phase = "done"
+                        save()
+                        break
+                    replies = {}
+                    for role, letter_id in (entry.get("letters") or {}).items():
+                        found = await mail.replies_to(role, letter_id, thread_id)
+                        replies[role] = found[-1]["body"] if found else None
+                    letter = [
+                        f"send-back (round {round_no})",
+                        prompts.sendback_letter(round_no, replies),
+                    ]
+                    ledger.op(
+                        "sendback",
+                        to=WRITER,
+                        round=round_no,
+                        reason="review",
+                        needs_fix=sum(1 for v in verdicts.values() if v == "NEEDS_FIX"),
+                    )
+                    round_no += 1
+                    phase = "writer"
                     save()
-                    break
-                replies = {}
-                for role, letter_id in (entry.get("letters") or {}).items():
-                    found = await mail.replies_to(role, letter_id, thread_id)
-                    replies[role] = found[-1]["body"] if found else None
-                letter = [
-                    f"send-back (round {round_no})",
-                    prompts.sendback_letter(round_no, replies),
-                ]
-                ledger.op(
-                    "sendback",
-                    to=WRITER,
-                    round=round_no,
-                    needs_fix=sum(1 for v in verdicts.values() if v == "NEEDS_FIX"),
-                )
-                round_no += 1
-                phase = "writer"
-                save()
             if phase == "done":
                 break
+    except BudgetExhausted as e:
+        res["verdict"] = "budget_exhausted"
+        res["error"] = str(e)[:300]
+        res["budget"] = budget.record()
+        ledger.op("budget_exhausted", reason=str(e)[:200], **budget.record())
+        log(f"budget exhausted: {e}")
+        phase = "done"
     except WorkerFailed as e:
         res["verdict"] = "team_failed"
         res["error"] = str(e)[:300]
@@ -471,12 +684,14 @@ async def run_team(
     finally:
         await sessions.stop_all()
         res["wall_s"] = round(time.monotonic() - t0, 1)
+        res["budget"] = budget.record()
         res["workers_stopped"] = not any(s.running for s in sessions.all)
         ledger.op(
             "end",
             verdict=res.get("verdict"),
             rounds=res["rounds"],
             wall_s=res["wall_s"],
+            letters=budget.letters,
         )
         try:
             save()

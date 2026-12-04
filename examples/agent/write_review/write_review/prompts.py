@@ -23,6 +23,15 @@ Rules: stay inside the repository; do not install packages; do not edit existing
 Your reply is only the signal that this round is finished. The change that will be reviewed is `git diff HEAD` of your working tree, exported by the coordinator's code, so make sure the working tree holds the change you want reviewed.
 """
 
+PLANNER = """You are the planner of a write-review team. You plan; you do not modify files and you do not run commands that change files.
+
+Read the task below and write a plan the writer can follow: the steps, the files likely involved, the edge cases the task implies, and how to verify the result. Be concrete and short. Do not write the code.
+
+# Using the mailbox
+1. mail_list, then mail_read on the letter, then mail_claim it. Keep the claim token.
+2. Reply: mail_reply(message_id, body=<the plan>, idempotency_key=<a new uuid>), then mail_finish(message_id, claim_token, outcome="completed", result="plan").
+"""
+
 REVIEWER = """You are one reviewer of a write-review team. You review: you do not modify files and you do not run commands that change files.
 
 You check exactly one thing:
@@ -63,6 +72,38 @@ def review_letter(diff, round_no):
     `git apply` rejects as corrupt."""
     head = f"Review round {round_no}. The change to review is in the ```diff fence.\n\n"
     return f"{head}```diff\n{diff.rstrip(chr(10))}\n```"
+
+
+def plan_letter(task):
+    """The letter the planner gets: the task, and the one rule that makes it a gate."""
+    return (
+        "Plan this task before anyone changes code. The plan is the gate: the writer "
+        "does not start without it.\n\n# Task\n" + task
+    )
+
+
+def writer_letter(task, plan=None):
+    """The writer's first letter. With a plan, it is attached and named as the planner's;
+    without one, the task is the whole letter, as it always was."""
+    if not plan:
+        return task
+    return (
+        f"{task}\n\n# Plan\nThe planner wrote this plan before the change. Follow it "
+        "where it is right; say so in your reply if you depart from it.\n\n" + plan
+    )
+
+
+def acceptance_sendback(round_no, result):
+    """A failed acceptance check, written by code: the command's output is the review."""
+    why = (
+        "timed out" if result.get("timed_out") else f"exited {result.get('exit_code')}"
+    )
+    tail = (result.get("output_tail") or "").strip()
+    return (
+        f"Acceptance check (round {round_no}) {why}. The change in your working tree "
+        "is still there. Fix what the tests report, run the relevant tests, then reply "
+        "and finish as before.\n\n```\n" + tail + "\n```"
+    )
 
 
 def sendback_letter(round_no, replies):

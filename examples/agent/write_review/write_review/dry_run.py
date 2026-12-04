@@ -45,6 +45,14 @@ ROUND_ONE = {
     ),
 }
 
+PLAN = (
+    "1. Read intervals/merge.py and the task in TASK.md.\n"
+    "2. Sort the input so the result does not depend on the order of the intervals.\n"
+    "3. Merge overlapping and touching ranges, keeping a zero-length interval.\n"
+    "4. Reject an inverted interval such as (7, 2) with ValueError, as the task asks.\n"
+    "5. Run the project's tests and the acceptance command on the working tree.\n"
+)
+
 
 def script(handle):
     """What each scripted worker does with its letter."""
@@ -53,6 +61,8 @@ def script(handle):
         path = handle.worktree / "intervals" / "merge.py"
         path.write_text(text, encoding="utf-8")
 
+    if handle.role == "planner":
+        return PLAN
     if handle.role == "writer":
         if handle.nth == 1:
             write(PARTIAL)

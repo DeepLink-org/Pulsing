@@ -36,13 +36,35 @@ DEFAULTS = {
     "max_reminders": 2,  # reminders to the writer per run
     "settle_secs": 60,  # after a reply: how long the worker gets to finish its letter
     "poll_secs": 0.5,  # how often the director looks at its own mailbox
+    # The whole run's budget. 0 means "no budget"; the director checks both before every
+    # letter and cuts every wait to what is left.
+    "run_budget_secs": 0.0,
+    "max_letters": 0,
+    # A planning gate: a planner writes a plan first, and the writer does not start
+    # without it. Off by default; turn it on per team.
+    "plan_required": False,
+    "plan_min_chars": 200,
+    # Acceptance is the arbiter: the task's own tests, or a command, run by code on the
+    # writer's working tree. An empty command means <task>/acceptance, if it exists.
+    "acceptance_command": "",
+    "acceptance_timeout_secs": 900.0,
+    "acceptance_required": False,
 }
-_INT_KEYS = ("max_rounds", "min_reviews", "max_items", "max_reminders")
+_INT_KEYS = (
+    "max_rounds",
+    "min_reviews",
+    "max_items",
+    "max_reminders",
+    "max_letters",
+    "plan_min_chars",
+)
 _FLOAT_KEYS = (
     "writer_timeout_secs",
     "reviewer_timeout_secs",
     "settle_secs",
     "poll_secs",
+    "run_budget_secs",
+    "acceptance_timeout_secs",
 )
 
 
@@ -82,6 +104,18 @@ def load(path=None, **overrides):
         raise ValueError("timeouts and poll_secs must be positive")
     if cfg["settle_secs"] < 0:
         raise ValueError("settle_secs must not be negative")
+    if not isinstance(cfg["plan_required"], bool):
+        raise ValueError("plan_required must be true or false")
+    if not isinstance(cfg["acceptance_required"], bool):
+        raise ValueError("acceptance_required must be true or false")
+    if cfg["run_budget_secs"] < 0 or cfg["max_letters"] < 0:
+        raise ValueError("run_budget_secs and max_letters must not be negative")
+    if cfg["plan_min_chars"] < 1:
+        raise ValueError("plan_min_chars must be at least 1")
+    if cfg["acceptance_timeout_secs"] <= 0:
+        raise ValueError("acceptance_timeout_secs must be positive")
+    if not isinstance(cfg["acceptance_command"], str):
+        raise ValueError("acceptance_command must be a string")
     cfg["_base"] = base
     return cfg
 

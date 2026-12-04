@@ -5,15 +5,13 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import os
 import pathlib
-import re
 import sys
 import time
 
 import pulsing as pul
 
-from . import config, director, dry_run, run_state
+from . import acceptance, config, director, dry_run, run_state
 from .ledger import Ledger
 from .mail import TeamMail
 from .sessions import CodexSessions, ScriptedSessions
@@ -21,49 +19,6 @@ from .worktree import export_diff, prepare
 
 EXAMPLE = pathlib.Path(__file__).resolve().parent.parent  # examples/agent/write_review
 TASK = EXAMPLE / "tasks" / "interval_merge"  # the bundled task
-
-
-async def acceptance(task_dir, worktree):
-    """Run the task's acceptance tests on a working tree. The tests live outside the
-    repository the writer changes, so the writer never sees them. None when the task has
-    none."""
-    tests = pathlib.Path(task_dir) / "acceptance"
-    if not tests.is_dir():
-        return None
-    # The working tree is what gets imported; whatever is already on the path stays there.
-    pythonpath = os.pathsep.join(
-        p for p in (str(worktree), os.environ.get("PYTHONPATH")) if p
-    )
-    env = dict(os.environ, PYTHONPATH=pythonpath, PYTHONDONTWRITEBYTECODE="1")
-    proc = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-m",
-        "pytest",
-        "-c",
-        os.devnull,  # never a pytest configuration from a directory above the task
-        str(tests),
-        "-q",
-        "-p",
-        "no:cacheprovider",
-        cwd=str(worktree),
-        env=env,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-    )
-    out, _ = await asyncio.wait_for(proc.communicate(), 900)
-    text = out.decode("utf-8", errors="replace")
-
-    def count(word):
-        found = re.search(rf"(\d+) {word}\b", text)
-        return int(found.group(1)) if found else 0
-
-    return {
-        "passed": count("passed"),
-        "failed": count("failed"),
-        "errors": count("errors?"),
-        "exit_code": proc.returncode,
-        "output_tail": text[-1500:],
-    }
 
 
 def task_paths(args):
@@ -166,6 +121,9 @@ async def run(args):
             resume=resume,
             state_path=run_dir / "state.json",
             mode=mode,
+            run_dir=run_dir,
+            task_dir=task_dir,
+            acceptance_runner=acceptance.run,
         )
     finally:
         await pul.shutdown()
@@ -173,8 +131,15 @@ async def run(args):
     diff = export_diff(worktree)  # the change the team leaves in the working tree
     if diff:
         (run_dir / "patch.diff").write_text(diff, encoding="utf-8")
-    if args.check:
-        res["acceptance"] = await acceptance(task_dir, worktree)
+    if args.check and res.get("acceptance") is None:
+        # The director runs the acceptance check when a round comes back clean. A run
+        # that never got there can still be checked on what it left behind.
+        res["acceptance"] = await acceptance.run(
+            task_dir,
+            worktree,
+            cfg,
+            timeout=cfg["acceptance_timeout_secs"],
+        )
     (run_dir / "result.json").write_text(
         json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8"
     )
@@ -183,10 +148,14 @@ async def run(args):
 
 
 def report(res):
+    letters = (res.get("budget") or {}).get("letters", 0)
     lines = [
         f"verdict: {res['verdict']}  rounds: {res['rounds']}  changes reviewed: {res['patches']}"
-        f"  reminders: {res['reminders']}  wall: {res['wall_s']} s",
+        f"  reminders: {res['reminders']}  letters: {letters}  wall: {res['wall_s']} s",
     ]
+    if res.get("plan"):
+        plan = res["plan"]
+        lines.append(f"  plan: {plan['chars']} chars, sha {plan['sha']}")
     for entry in res["round_log"]:
         verdicts = entry.get("verdicts", {})
         needs_fix = sum(1 for v in verdicts.values() if v == "NEEDS_FIX")
@@ -202,10 +171,13 @@ def report(res):
         )
     if res.get("error"):
         lines.append(f"  error: {res['error']}")
-    if "acceptance" in res:
-        a = res["acceptance"]
+    a = res.get("acceptance")
+    if a:
         lines.append(
-            f"  acceptance tests: {a['passed']} passed, {a['failed']} failed, {a['errors']} errors"
+            f"  acceptance: exit {a['exit_code']}"
+            + (" (timed out)" if a.get("timed_out") else "")
+            + f", {a['passed']} passed, {a['failed']} failed, {a['errors']} errors"
+            + f", {a['seconds']} s"
         )
     lines.append(f"run directory: {res['run_dir']}")
     return "\n".join(lines)
@@ -236,7 +208,10 @@ def main(argv=None):
     run_p.add_argument(
         "--check",
         action="store_true",
-        help="after the run, run the task's acceptance tests",
+        help=(
+            "also run the acceptance tests after the run; they run automatically when "
+            "a review round comes back clean"
+        ),
     )
     run_p.add_argument(
         "--dry-run",
@@ -255,6 +230,7 @@ def main(argv=None):
         "--task", help="the task directory (default: the bundled task)"
     )
     check_p.add_argument("--worktree", required=True, help="the working tree to test")
+    check_p.add_argument("--config", help="a team.toml (for acceptance_command)")
     args = parser.parse_args(argv)
 
     if args.command == "run":
@@ -262,9 +238,22 @@ def main(argv=None):
             parser.error("--dry-run only knows the bundled task")
         res = asyncio.run(run(args))
         print(report(res))
-        return 0 if res["verdict"] not in ("team_failed",) else 1
+        failed = res["verdict"] in (
+            "team_failed",
+            "budget_exhausted",
+            "acceptance_failed",
+            "acceptance_missing",
+            "plan_missing",
+        )
+        return 1 if failed else 0
+    cfg = config.load(args.config)
     res = asyncio.run(
-        acceptance(task_paths(args)[0], pathlib.Path(args.worktree).resolve())
+        acceptance.run(
+            task_paths(args)[0],
+            pathlib.Path(args.worktree).resolve(),
+            cfg,
+            timeout=cfg["acceptance_timeout_secs"],
+        )
     )
     if res is None:
         print("this task has no acceptance tests")

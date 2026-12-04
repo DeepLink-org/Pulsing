@@ -3,15 +3,18 @@
 One writer implements a change request. One reviewer per check of a checklist reviews
 the change. A coordinator decides when to review, when to send the change back and when
 to stop. **The coordinator is a program, not a model**, and the agents talk to it through
-Pulsing actor mailboxes.
+Pulsing actor mailboxes. Three gates are code, not suggestions: an optional plan before
+the writer starts, a whole-run budget, and an acceptance command whose exit code is the
+final verdict.
 
 ```
 director (a program)
+   │ [plan gate: planner ──▶ plan.md ──▶ sha]                    (optional)
    │ task ─────────────────────────────────────▶ writer ──▶ "done" (only a signal)
    │ `git diff HEAD` of the writer's working tree, exported by code
    ├── the same letter ──▶ review_relevance … review_regression   (one per check)
    ◀── CLEAN or NEEDS_FIX ──┘
-   ├─ all CLEAN: stop
+   ├─ all CLEAN ──▶ acceptance command ──▶ exit code ──▶ clean / send-back
    └─ any NEEDS_FIX: every review, verbatim, back to the writer   (at most max_rounds)
 ```
 
@@ -33,6 +36,10 @@ cd examples/agent/write_review
 # 1. Without a model and without Codex: the workers follow a script (about ten seconds)
 python -m write_review run --dry-run --check
 
+# 1b. The same, with the planning gate on
+printf '[team]\nplan_required = true\n' > /tmp/plan.toml
+python -m write_review run --dry-run --check --config /tmp/plan.toml
+
 # 2. With a model
 python -m write_review run --check
 
@@ -41,15 +48,17 @@ python -m write_review run --resume runs/<time>-<repo> --check
 ```
 
 Both run the bundled task in [`tasks/interval_merge`](tasks/interval_merge): three
-defects in a fifteen-line function. The `--check` flag runs the task's acceptance tests
-on what the team leaves behind.
+defects in a fifteen-line function. Acceptance runs by itself when a review round comes
+back clean; `--check` still runs it on a run that never got that far (a `no_patch` or
+`needs_fix_unresolved` run leaves a working tree worth checking).
 
 A run writes `runs/<time>-<repo>/`:
 
 | Path | What it holds |
 |------|---------------|
-| `result.json` | The verdict, every round, every session, the acceptance result |
+| `result.json` | The verdict, every round, every session, the plan and acceptance results |
 | `patch.diff` | The change the team leaves in the working tree |
+| `plan.md` | The plan the gate accepted, when planning is on (the ledger has its hash) |
 | `worktree/` | A copy of the repository with the change in it |
 | `logs/events-director.jsonl` | The director's ledger: every letter with its delivery time, every step |
 | `logs/*.log` | One Codex event log per session, with what its mailbox server printed if that failed |
@@ -82,7 +91,8 @@ What makes that work:
 - **Every letter has a deterministic idempotency key.** A resumed director that re-sends
   the letter of the phase it was in gets the original letter back instead of a second copy.
 - **The checkpoint says where it was.** `state.json` is replaced atomically at every phase
-  change (team, writer, review, decide); the ledger stays the record of what happened.
+  change (team, plan, writer, review, decide); the ledger stays the record of what
+  happened.
 - **A letter a dead worker had claimed gets a successor.** The claim's lease still belongs
   to the dead session, so the resumed run sends the next attempt of that letter (keyed by
   the one it replaces) and completes it; the superseded letter remains in the mailbox as
@@ -91,7 +101,33 @@ What makes that work:
 
 It does not promise that a side effect of a tool a worker ran happens exactly once, and a
 recovered mailbox is still in memory until its next transition is journaled: the journal
-covers a process restart, not a power loss.
+covers a process restart, not a power loss. A resumed run starts its wall-clock budget
+again (downtime is not work); the letters already sent still count against `max_letters`.
+
+## Gates: plan, budget, acceptance
+
+**Planning gate** (`plan_required = true`). The director creates a `planner` mailbox and
+sends it the task before the writer exists. The planner is read-only and answers with a
+plan. Code trims it, refuses anything shorter than `plan_min_chars`, writes it to
+`plan.md`, records `sha256[:16]` in the ledger, and only then sends the writer the task
+with the plan attached. If the planner does not answer, no writer session starts and the
+verdict is `plan_missing`. The plan file is an artifact: a resumed run checks its hash
+again instead of trusting the reply.
+
+**Budget** (`run_budget_secs`, `max_letters`; 0 means no cap). The budget is checked
+before every letter and every wait is cut to what is left, so a slow worker cannot run
+past the deadline. A run that hits it stops all sessions and reports
+`budget_exhausted`; a letter that would cross the letter cap is never sent. It is a
+wall-clock and letter budget, not a token or money budget: a `codex exec` session's JSON
+output is not parsed for usage.
+
+**Acceptance** (`acceptance_command`, or the task's `acceptance/` directory). It runs on
+the writer's working tree after a review round is all CLEAN, and its exit code decides:
+0 (and no timeout) is `clean`; anything else is a failed acceptance. The output tail is
+sent back to the writer like a review, within `max_rounds`; after the last round the
+verdict is `acceptance_failed`. `acceptance_required = true` makes a task without any
+acceptance check fail as `acceptance_missing`. The result, its exit code, its duration
+and the hash of its output are in the round entry, `result.json` and the ledger.
 
 ## Which model answers
 
@@ -165,6 +201,13 @@ Every key of `team.toml` is optional.
 | `settle_secs` | `60` | After a reply, how long the worker gets to finish its letter before its session is stopped; a later reply in that time replaces the first |
 | `items` | `"builtin"` | The checklist, or a path to a file of `[[items]]` |
 | `max_items` | `8` | How many checks, at most |
+| `run_budget_secs` | `0` | Wall-clock cap for the whole run; 0 = no cap |
+| `max_letters` | `0` | Letters the director may send; 0 = no cap |
+| `plan_required` | `false` | A planner must produce `plan.md` before the writer starts |
+| `plan_min_chars` | `200` | Shorter plans do not open the gate |
+| `acceptance_command` | `""` | Empty: run `<task>/acceptance`, if it exists |
+| `acceptance_timeout_secs` | `900` | Hard cap for one acceptance run |
+| `acceptance_required` | `false` | True: a task with no acceptance check fails |
 
 The built-in checklist has eight checks, one reviewer each: `relevance`, `tests`,
 `scope`, `logic`, `edge`, `api`, `deps`, `regression` (see
@@ -195,9 +238,15 @@ acceptance tests are not among its files.
 
 - No review before a real change exists: the change under review is `git diff HEAD` of
   the writer's working tree, exported by code, never the writer's description of it.
+- With `plan_required`, no writer before `plan.md` exists; the plan's hash is checked
+  again on a resume.
 - No send-back before every reviewer has answered, ended or timed out.
 - No more than `max_rounds` rounds; a reply without a change gets a reminder, at most
   `max_reminders` times.
+- A `clean` verdict means the acceptance command exited 0 on the working tree that was
+  reviewed, not that the reviewers liked it.
+- A run that reaches `run_budget_secs` or `max_letters` stops sending and reports
+  `budget_exhausted`; it does not start "one more round".
 - Every session is stopped before the run returns.
 
 It does not promise that the change is correct, that the reviews are right, or that any
@@ -207,8 +256,10 @@ stops a model from looking further. Seen once, with its mailbox tools blocked: a
 read the task from the director's ledger in the run directory and made the change
 anyway. The mailboxes journal to `mailboxes/` when the pulsing build supports it, so a
 killed run can be resumed; without that support they are in memory only and `--resume`
-refuses to start. See [Agent Mailboxes](../../../docs/src/design/agent-mailboxes.md)
-for the limits of the mailbox layer.
+refuses to start. The budget is wall-clock and letters, not tokens: one long model turn
+can use more of the endpoint than another and still count as one letter. See
+[Agent Mailboxes](../../../docs/src/design/agent-mailboxes.md) for the limits of the
+mailbox layer.
 
 ## Where the home-page replay comes from
 
@@ -229,3 +280,7 @@ No model and no Codex needed; the workers follow scripts on real Pulsing mailbox
 ```bash
 python -m pytest examples/agent/write_review -q
 ```
+
+On the published `pulsing` 0.1.7 this is 42 passed, 1 skipped: the resume test needs a
+build with durable mailboxes (`mailbox_state_dir`). On this branch's mailbox build it is
+43 passed.
